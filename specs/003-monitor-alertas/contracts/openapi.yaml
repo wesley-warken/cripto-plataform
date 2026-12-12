@@ -1,0 +1,1211 @@
+openapi: 3.1.0
+info:
+  title: Crypto & Stocks Platform — Radar Monitor & Alertas Personalizados API
+  version: 1.0.0
+  description: |
+    Contrato REST OpenAPI 3.1 do módulo **003 — Radar Monitor e Alertas Personalizados**
+    (`com.cryptostocks.monitor`).
+
+    **Diretrizes Constitucionais e de Segurança**:
+    - Precisão decimal estrita: preços, capitalização de mercado e limiares numéricos são trafegados como
+      strings decimais exatas (`BigDecimal` sem notação científica), evitando perda de precisão em IEEE-754.
+    - Instantes temporais sempre em UTC (`RFC 3339` / `Instant`); conversão para fuso local (`America/Sao_Paulo`)
+      ocorre exclusivamente na camada de apresentação.
+    - Todos os erros seguem **RFC 9457 (`application/problem+json`)** sem exposição de stack traces ou detalhes internos.
+    - Todos os dados pessoais (`filters/custom`, `preferences`) são isolados por `owner_id` + PostgreSQL RLS.
+    - Postura estritamente informativa e não-custodial: nenhuma resposta emite recomendação de compra ou venda.
+  license:
+    name: Proprietary — Internal Platform Contract
+
+servers:
+  - url: http://localhost:8080
+    description: Instância local de desenvolvimento (Backend Spring Boot 4.1.3)
+
+# Fase 1: acesso aberto (sem login), isolamento por owner_id + PostgreSQL RLS; Fase 2 ativa bearerAuth (JWT/OAuth2)
+security: []
+
+tags:
+  - name: Monitor Feed
+    description: Consulta dos feeds Real Time (eventos cronológicos) e Business (estados ativos persistentes)
+  - name: Filtros & Presets
+    description: Catálogo de presets curados, detalhes isolados sob demanda e schema dinâmico do construtor
+  - name: Alertas Customizados
+    description: Ciclo de vida CRUD de alertas personalizados com validação de contradição lógica e idempotência
+  - name: Preferências do Monitor
+    description: Persistência de modo ativo, seleção múltipla de filtros e alerta sonoro opcional (1 clique)
+  - name: Gráfico Rápido
+    description: Inspeção rápida de gráfico (Preço, Volume, RSI) preservando moeda preferencial (padrão USD)
+
+paths:
+  /api/v1/monitor/feed:
+    get:
+      tags: [Monitor Feed]
+      operationId: getMonitorFeed
+      summary: Consulta o feed do Monitor nos modos Real Time ou Business
+      description: |
+        Retorna a união (`OR`) dos disparos (`REAL_TIME`, janela mínima de 24h, retenção de 30 dias) ou
+        estados ativos persistentes (`BUSINESS`) correspondentes aos filtros habilitados.
+        Preserva ocorrências distintas quando um mesmo ativo aciona múltiplos filtros simultaneamente,
+        mantém stablecoins (`USDT`, `USDC`, `PYUSD`) visíveis como sinal heurístico *risk-off* e
+        suporta validação condicional via `If-None-Match` / `ETag`.
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          description: Modo de visualização; se omitido, utiliza o `activeMode` salvo em `mn_monitor_preference`.
+          schema:
+            $ref: '#/components/schemas/MonitorMode'
+        - name: filterIds
+          in: query
+          required: false
+          description: |
+            Lista opcional de UUIDs de filtros (pré-definidos e/ou customizados do titular).
+            Se omitido, utiliza `selectedFilterIds` persistidos em `mn_monitor_preference`.
+          explode: true
+          schema:
+            type: array
+            maxItems: 30
+            items:
+              type: string
+              format: uuid
+        - name: since
+          in: query
+          required: false
+          description: |
+            Instante UTC opcional (aplicável a `REAL_TIME`) para filtrar ou destacar disparos ocorridos após
+            determinada leitura.
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 250
+            default: 50
+        - name: sort
+          in: query
+          required: false
+          description: |
+            Ordenação validada contra allowlist estrita (`SortWhitelistResolver`).
+            Valores permitidos: `triggeredAt,desc`, `triggeredAt,asc`, `activatedAt,desc`, `activatedAt,asc`,
+            `marketCapRank,asc`, `marketCapRank,desc`, `assetSymbol,asc`, `assetSymbol,desc`.
+          schema:
+            type: string
+            enum:
+              - triggeredAt,desc
+              - triggeredAt,asc
+              - activatedAt,desc
+              - activatedAt,asc
+              - marketCapRank,asc
+              - marketCapRank,desc
+              - assetSymbol,asc
+              - assetSymbol,desc
+            default: triggeredAt,desc
+        - name: If-None-Match
+          in: header
+          required: false
+          description: ETag do último ciclo avaliado para resposta leve `304 Not Modified`.
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: Feed avaliado com metadados de frescor, moeda preferencial e aviso não-consultivo.
+          headers:
+            ETag:
+              description: Identificador do último ciclo avaliado para polling condicional sem carga extra.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorFeedResponse'
+        '304':
+          description: Nenhum novo ciclo ou alteração de filtro desde o ETag informado.
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/monitor/filters/presets:
+    get:
+      tags: [Filtros & Presets]
+      operationId: listPresetFilters
+      summary: Lista os filtros pré-definidos curados pela plataforma
+      description: |
+        Retorna exclusivamente os 13 presets curados (`mn_preset_filter`) agrupáveis por perfil operacional
+        (`DAY_TRADE_1H`, `SWING_TRADE_4H`, `POSITION_TRADE_DAILY_WEEKLY`). Nunca inclui alertas customizados.
+      parameters:
+        - name: operationalProfile
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/OperationalProfile'
+      responses:
+        '200':
+          description: Lista ordenada de presets curados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresetFilterListResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/monitor/filters/{filterId}/details:
+    get:
+      tags: [Filtros & Presets]
+      operationId: getFilterDetails
+      summary: Consulta isolada de descrição, critérios técnicos e cuidados de risco de um filtro
+      description: |
+        Endpoint intencionalmente isolado de `/feed` e `/filters/presets` para garantir degradação graciosa
+        (`FR-009`, `SC-005`): uma falha transitória neste endpoint exibe aviso isolado com botão
+        **Tentar novamente** apenas no popover/detalhe do filtro consultado (ex.: `Bullish Supremo`),
+        mantendo o feed e todos os demais filtros selecionados operantes.
+      parameters:
+        - name: filterId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detalhes completos do filtro (preset ou customizado pertencente ao titular).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilterDetailsResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+        '503':
+          description: Indisponibilidade momentânea isolada ao carregar os detalhes deste filtro.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+              example:
+                type: https://cryptostocks.local/errors/filter-details-unavailable
+                title: Detalhes do filtro temporariamente indisponíveis
+                status: 503
+                detail: Não foi possível carregar a descrição deste filtro no momento. Tente novamente sem perder sua seleção atual.
+                instance: /api/v1/monitor/filters/3fa85f64-5717-4562-b3fc-2c963f66afa6/details
+                code: FILTER_DETAILS_UNAVAILABLE
+                timestamp: '2026-11-26T23:15:00Z'
+                traceId: 9a4b7c12d0e14f02
+
+  /api/v1/monitor/filters/builder-schema:
+    get:
+      tags: [Filtros & Presets]
+      operationId: getCustomAlertBuilderSchema
+      summary: Retorna metadados canônicos do construtor dinâmico de alertas customizados
+      description: |
+        Fornece ao frontend a fonte única de verdade de ícones, paleta de cores e matriz de compatibilidade
+        entre indicadores, tempos gráficos, horizontes/parâmetros, operadores e limites numéricos (`FR-013`).
+      responses:
+        '200':
+          description: Schema de configuração do construtor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuilderSchemaResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/monitor/filters/custom:
+    get:
+      tags: [Alertas Customizados]
+      operationId: listCustomAlerts
+      summary: Lista os alertas customizados do titular corrente
+      description: |
+        Retorna exclusivamente os alertas criados pelo titular (`owner_id` + RLS) exibidos na aba
+        **Customizados** e no gerenciador `+ Visualizar e cadastrar alertas` (`FR-006`, `FR-010`, `FR-014`).
+      responses:
+        '200':
+          description: Lista de alertas customizados do titular.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomAlertListResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    post:
+      tags: [Alertas Customizados]
+      operationId: createCustomAlert
+      summary: Cria um novo alerta customizado com validação de contradição lógica e idempotência
+      description: |
+        Sanitiza `name` e `description` via OWASP Java HTML Sanitizer (texto puro), valida metadados visuais,
+        executa detecção estática de contradição lógica em lógica **E (AND)** (`RuleContradictionDetector`),
+        garante ausência de duplicatas via `Idempotency-Key` (`FR-018`) e avalia imediatamente o alerta contra
+        o último snapshot Top 250 em memória/DB (0 chamadas externas).
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Chave UUID v4 gerada pelo cliente para esta submissão e reutilizada em retentativas após falha transitória.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomAlertUpsertRequest'
+      responses:
+        '201':
+          description: Alerta customizado criado, sanitizado e avaliado imediatamente.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomAlertResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '409':
+          description: Reuso de `Idempotency-Key` com payload divergente ou limite de alertas atingido.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/ContradictionOrBusinessRuleProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/monitor/filters/custom/{alertId}:
+    get:
+      tags: [Alertas Customizados]
+      operationId: getCustomAlertById
+      summary: Obtém um alerta customizado específico do titular para visualização ou edição
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Alerta customizado encontrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomAlertResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    put:
+      tags: [Alertas Customizados]
+      operationId: updateCustomAlert
+      summary: Edita metadados e/ou regras de um alerta customizado e reavalia o feed imediatamente
+      description: |
+        Revalida sanitização, compatibilidade de campos e ausência de contradições lógicas em lógica E (`AND`),
+        aplica concorrência otimista (`version`) e reconcilia imediatamente `mn_active_alert_state` (`Business`)
+        e eventos recém-disparados caso o alerta esteja ativo (`FR-014`).
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Chave UUID v4 para proteger retentativas de salvamento em caso de instabilidade transitória.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomAlertUpsertRequest'
+      responses:
+        '200':
+          description: Alerta atualizado e reavaliado imediatamente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomAlertResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          description: Conflito de versão otimista ou reuso de `Idempotency-Key` com payload diferente.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/ContradictionOrBusinessRuleProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    delete:
+      tags: [Alertas Customizados]
+      operationId: deleteCustomAlert
+      summary: Exclui permanentemente um alerta customizado do titular
+      description: |
+        Remove o alerta de `mn_custom_alert`, elimina em cascata seus registros de `mn_active_alert_state`,
+        remove seu histórico visível do titular e retira automaticamente seu `alertId` de
+        `mn_monitor_preference.selected_filter_ids` preservando integralmente os demais filtros marcados (`FR-014`).
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Alerta customizado excluído definitivamente.
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/monitor/preferences:
+    get:
+      tags: [Preferências do Monitor]
+      operationId: getMonitorPreferences
+      summary: Obtém o modo ativo, filtros selecionados e configuração de alerta sonoro do titular
+      responses:
+        '200':
+          description: Preferências persistidas do Monitor (cria padrão na primeira leitura se inexistente).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorPreferenceResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    put:
+      tags: [Preferências do Monitor]
+      operationId: updateMonitorPreferences
+      summary: Atualiza modo ativo, seleção múltipla de filtros (ou limpeza em 1 clique) e alerta sonoro
+      description: |
+        Persiste `activeMode` (`REAL_TIME` ou `BUSINESS`), `selectedFilterIds` (validando que todos os IDs
+        pertencem a presets ativos ou alertas customizados do próprio titular) e `soundAlertEnabled`
+        (padrão `false`, alternável em 1 clique).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonitorPreferenceUpdateRequest'
+      responses:
+        '200':
+          description: Preferências atualizadas com sucesso.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorPreferenceResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '409':
+          description: Conflito de versão otimista (`version`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/ContradictionOrBusinessRuleProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/monitor/assets/{symbol}/quick-chart:
+    get:
+      tags: [Gráfico Rápido]
+      operationId: getMonitorQuickChart
+      summary: Obtém dados do gráfico rápido (Preço, Volume, RSI) preservando a moeda configurada
+      description: |
+        Delega integralmente em processo para `RadarSnapshotQueryPort.findInlineChartData(symbol, timeframe, currency, limit)`
+        (`Optional<RadarInlineChartView>` em `002 radar`, zero chamadas externas duplicadas), aplica a moeda
+        preferencial global (`CurrencyPreferencePort`, padrão `USD`) quando `currency` não for sobrescrita
+        explicitamente, e retorna aviso estritamente informativo (`FR-016`, `FR-017`).
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Z0-9]{1,20}$'
+            example: BTC
+        - name: timeframe
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ChartTimeframe'
+            default: '4h'
+        - name: currency
+          in: query
+          required: false
+          description: Se omitida, resolve automaticamente via `CurrencyPreferencePort` (padrão `USD`).
+          schema:
+            $ref: '#/components/schemas/CurrencyCode'
+      responses:
+        '200':
+          description: Série OHLCV, Volume e RSI pronta para TradingView Lightweight Charts v5.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuickChartResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Autenticação Bearer JWT (OAuth2/OIDC) pronta para ativação na Fase 2.
+        Na Fase 1 (`security: []`), a API opera em acesso aberto com titularidade única isolada por
+        `owner_id` (`00000000-0000-0000-0000-000000000001`) + PostgreSQL `FORCE ROW LEVEL SECURITY`
+        via `OwnerContextPort`, permitindo ativar `bearerAuth` sem alterações disruptivas de contrato ou schema.
+
+  responses:
+    ValidationProblem:
+      description: Erro de validação sintática ou de Bean Validation (`@Valid`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ContradictionOrBusinessRuleProblem:
+      description: Regra de negócio violada ou contradição lógica detectada em lógica E (`AND`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/logical-contradiction
+            title: Contradição lógica nas condições do alerta
+            status: 422
+            detail: As condições combinadas em lógica E (AND) são mutuamente excludentes e nunca podem ser satisfeitas simultaneamente.
+            instance: /api/v1/monitor/filters/custom
+            code: LOGICAL_CONTRADICTION
+            timestamp: '2026-11-26T23:20:00Z'
+            traceId: 4d9c1f2e8a774b10
+            violations:
+              - field: conditions
+                message: 'Conflito entre condição #1 (RSI 4h > 70) e condição #2 (RSI 4h < 30): interseção vazia.'
+    NotFoundProblem:
+      description: Recurso inexistente ou inacessível ao titular corrente.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RateLimitProblem:
+      description: Limite de taxa excedido (Bucket4j).
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+
+  schemas:
+    MonitorMode:
+      type: string
+      enum: [REAL_TIME, BUSINESS]
+
+    FilterOrigin:
+      type: string
+      enum: [PRESET, CUSTOM]
+
+    OperationalProfile:
+      type: string
+      enum: [DAY_TRADE_1H, SWING_TRADE_4H, POSITION_TRADE_DAILY_WEEKLY]
+
+    CurrencyCode:
+      type: string
+      enum: [USD, BRL, EUR]
+
+    DataStatus:
+      type: string
+      enum: [FRESH, STALE, PARTIAL]
+
+    RuleTimeframe:
+      type: string
+      enum: ['1h', '4h', '1d', '1w']
+
+    ChartTimeframe:
+      type: string
+      enum: ['30m', '1h', '4h', '1d', '1w']
+
+    AlertIcon:
+      type: string
+      enum:
+        - FLAME
+        - BOLT
+        - TRENDING_UP
+        - TRENDING_DOWN
+        - RADAR
+        - TARGET
+        - SHIELD_ALERT
+        - ACTIVITY
+        - COMPASS
+        - LAYERS
+        - BELL_RING
+        - SPARKLES
+
+    AlertColor:
+      type: string
+      enum:
+        - EMERALD
+        - GREEN
+        - TEAL
+        - CYAN
+        - SKY
+        - BLUE
+        - ZINC
+        - AMBER
+        - ORANGE
+        - ROSE
+        - RED
+        - SLATE
+
+    IndicatorType:
+      type: string
+      enum:
+        - TREND
+        - TREND_TRANSITION
+        - RSI
+        - STOCHASTIC
+        - MOVING_AVERAGE_CROSS
+        - MARKET_CAP
+        - ATTENTION_VOLUME
+        - PRICE_MOVEMENT
+
+    TrendHorizon:
+      type: string
+      enum: [SHORT_TERM, MEDIUM_TERM, LONG_TERM]
+
+    TrendState:
+      type: string
+      enum: [BAIXA_FORTE, BAIXA, NEUTRA, ALTA, ALTA_FORTE]
+
+    TrendTransitionState:
+      type: string
+      enum:
+        - BAIXA_FORTE_TO_BAIXA
+        - BAIXA_TO_NEUTRA
+        - NEUTRA_TO_ALTA
+        - ALTA_TO_ALTA_FORTE
+        - ALTA_FORTE_TO_ALTA
+        - ALTA_TO_NEUTRA
+        - NEUTRA_TO_BAIXA
+        - BAIXA_TO_BAIXA_FORTE
+        - STABLE_BAIXA_FORTE
+        - STABLE_BAIXA
+        - STABLE_NEUTRA
+        - STABLE_ALTA
+        - STABLE_ALTA_FORTE
+        - UNCHANGED
+      description: Códigos canônicos alinhados a `002` (`PREV_TO_CURR`, `STABLE_<STATE>` ou alias compatível `UNCHANGED`).
+
+    OscillatorZone:
+      type: string
+      enum: [OVERSOLD, NEUTRAL, OVERBOUGHT]
+
+    RsiParameter:
+      type: string
+      enum: [VALUE, MOVING_AVERAGE]
+
+    StochasticParameter:
+      type: string
+      enum: [FAST, SLOW]
+
+    MovingAveragePair:
+      type: string
+      enum:
+        - EMA_12_X_EMA_50
+        - EMA_9_X_12
+        - EMA_9_X_26
+        - EMA_9_X_50
+        - EMA_9_X_100
+        - SMA_9_X_12
+        - SMA_9_X_26
+        - SMA_9_X_50
+        - SMA_9_X_100
+
+    MovingAverageCrossState:
+      type: string
+      enum: [ABOVE, BELOW]
+      description: Estado binário atual da média móvel (`AlertTransitionReconciler` detecta entradas `BELOW -> ABOVE` e `ABOVE -> BELOW` para emissão `Real Time`).
+
+    AttentionVolumeDirection:
+      type: string
+      enum: [POSITIVE, NEGATIVE, ANY]
+
+    ComparisonOperator:
+      type: string
+      enum: [EQ, NEQ, IN, GT, GTE, LT, LTE]
+
+    DecimalString:
+      type: string
+      format: decimal
+      pattern: '^-?\d+(\.\d+)?$'
+      description: Representação decimal exata de `BigDecimal` (sem notação científica e sem perda IEEE-754).
+
+    RuleConditionDto:
+      type: object
+      additionalProperties: false
+      required: [indicator, operator]
+      properties:
+        indicator:
+          $ref: '#/components/schemas/IndicatorType'
+        timeframe:
+          oneOf:
+            - $ref: '#/components/schemas/RuleTimeframe'
+            - type: 'null'
+          description: |
+            Restrições por indicador alinhadas 1-para-1 a `RadarAssetSnapshotView` (`002 radar`):
+            - `MARKET_CAP`: DEVE ser `null`.
+            - `ATTENTION_VOLUME` e `STOCHASTIC`: exclusivamente `1d`.
+            - `MOVING_AVERAGE_CROSS`: `EMA_12_X_EMA_50` aceita `1h`, `4h`, `1d`; pares `EMA_9_X_*` e `SMA_9_X_*` aceitam exclusivamente `1d`.
+            - `TREND` / `TREND_TRANSITION`: `1h` (`SHORT_TERM`), `4h` (`SHORT_TERM`, `MEDIUM_TERM`), `1d` (`SHORT_TERM`, `MEDIUM_TERM`, `LONG_TERM`), `1w` (`LONG_TERM`).
+            - `RSI` e `PRICE_MOVEMENT`: `1h`, `4h`, `1d`, `1w`.
+        parameter:
+          type: ['string', 'null']
+          description: |
+            Horizonte ou parâmetro compatível com o indicador:
+            - `TREND`/`TREND_TRANSITION`: `SHORT_TERM` | `MEDIUM_TERM` | `LONG_TERM`
+            - `RSI`: `VALUE` | `MOVING_AVERAGE`
+            - `STOCHASTIC` (`1d`): `FAST` | `SLOW`
+            - `MOVING_AVERAGE_CROSS`: `EMA_12_X_EMA_50` (`1h`/`4h`/`1d`) ou `EMA_9_X_*`/`SMA_9_X_*` (`1d`)
+            - `MARKET_CAP` (`timeframe = null`): `USD`
+            - `ATTENTION_VOLUME` (`1d`): `DIRECTION`
+            - `PRICE_MOVEMENT` (`1h`/`4h`/`1d`/`1w`): `PERCENT_CHANGE`
+        operator:
+          $ref: '#/components/schemas/ComparisonOperator'
+        thresholdValue:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+          description: Limiar numérico decimal exato (usado quando operador é numérico).
+        targetStates:
+          type: ['array', 'null']
+          minItems: 1
+          maxItems: 9
+          items:
+            type: string
+          description: Estados categóricos alvo (usado quando operador é categórico `EQ`/`NEQ`/`IN`).
+
+    MonitorFeedItem:
+      type: object
+      required:
+        - id
+        - mode
+        - filterId
+        - filterOrigin
+        - filterName
+        - filterIcon
+        - filterColor
+        - assetSymbol
+        - assetName
+        - isStablecoin
+        - triggerPriceUsd
+        - eventTimestamp
+      properties:
+        id:
+          type: string
+          format: uuid
+        mode:
+          $ref: '#/components/schemas/MonitorMode'
+        filterId:
+          type: string
+          format: uuid
+        filterOrigin:
+          $ref: '#/components/schemas/FilterOrigin'
+        filterName:
+          type: string
+        filterIcon:
+          $ref: '#/components/schemas/AlertIcon'
+        filterColor:
+          $ref: '#/components/schemas/AlertColor'
+        assetSymbol:
+          type: string
+          example: USDT
+        assetName:
+          type: string
+          example: Tether
+        marketCapRank:
+          type: ['integer', 'null']
+          minimum: 1
+          example: 3
+        isStablecoin:
+          type: boolean
+          description: Mantido `true` sem supressão para destacar sinal heurístico de aversão a risco (`risk-off`).
+        riskOffHeuristicTag:
+          type: ['string', 'null']
+          enum: [STABLECOIN_RISK_OFF, null]
+        triggerPriceUsd:
+          $ref: '#/components/schemas/DecimalString'
+          example: '1.00040000'
+        currentPriceUsd:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        eventTimestamp:
+          type: string
+          format: date-time
+          description: Em `REAL_TIME`, instante UTC exato do disparo (`triggeredAt`); em `BUSINESS`, instante UTC de entrada (`activatedAt`).
+        lastVerifiedAt:
+          type: ['string', 'null']
+          format: date-time
+          description: Preenchido no modo `BUSINESS` com o último ciclo de 5 min que manteve a condição verdadeira.
+        matchedMetrics:
+          type: object
+          additionalProperties:
+            type: string
+          description: Leituras exatas formatadas que dispararam cada condição.
+
+    MonitorFeedResponse:
+      type: object
+      required:
+        - mode
+        - items
+        - page
+        - size
+        - totalElements
+        - totalPages
+        - appliedFilterIds
+        - asOf
+        - stale
+        - dataStatus
+        - preferredCurrency
+        - disclaimer
+      properties:
+        mode:
+          $ref: '#/components/schemas/MonitorMode'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonitorFeedItem'
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+        totalElements:
+          type: integer
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+        appliedFilterIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        lastCycleId:
+          type: ['string', 'null']
+          format: uuid
+        asOf:
+          type: string
+          format: date-time
+          description: Instante UTC do último ciclo de 5 minutos concluído pelo Radar e avaliado pelo Monitor.
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: '#/components/schemas/DataStatus'
+        preferredCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        disclaimer:
+          type: string
+          example: Conteúdo estritamente informativo e analítico. Não constitui recomendação de compra, venda ou alocação de ativos.
+
+    PresetFilterSummary:
+      type: object
+      required: [id, slug, name, operationalProfile, icon, color, shortSummary, activeAssetCount]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+          example: bullish-supremo
+        name:
+          type: string
+          example: Bullish Supremo
+        operationalProfile:
+          $ref: '#/components/schemas/OperationalProfile'
+        icon:
+          $ref: '#/components/schemas/AlertIcon'
+        color:
+          $ref: '#/components/schemas/AlertColor'
+        shortSummary:
+          type: string
+        activeAssetCount:
+          type: integer
+          minimum: 0
+
+    PresetFilterListResponse:
+      type: object
+      required: [items, disclaimer]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PresetFilterSummary'
+        disclaimer:
+          type: string
+
+    FilterDetailsResponse:
+      type: object
+      required:
+        - id
+        - origin
+        - name
+        - icon
+        - color
+        - description
+        - technicalCriteriaSummary
+        - conditions
+        - disclaimer
+      properties:
+        id:
+          type: string
+          format: uuid
+        origin:
+          $ref: '#/components/schemas/FilterOrigin'
+        operationalProfile:
+          oneOf:
+            - $ref: '#/components/schemas/OperationalProfile'
+            - type: 'null'
+        name:
+          type: string
+        icon:
+          $ref: '#/components/schemas/AlertIcon'
+        color:
+          $ref: '#/components/schemas/AlertColor'
+        description:
+          type: string
+        riskNotes:
+          type: ['string', 'null']
+        technicalCriteriaSummary:
+          type: array
+          items:
+            type: string
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleConditionDto'
+        disclaimer:
+          type: string
+
+    CustomAlertUpsertRequest:
+      type: object
+      additionalProperties: false
+      required: [name, icon, color, conditions]
+      properties:
+        name:
+          type: string
+          minLength: 3
+          maxLength: 80
+          description: Nome do alerta (sanitizado para texto puro no servidor).
+        icon:
+          $ref: '#/components/schemas/AlertIcon'
+        color:
+          $ref: '#/components/schemas/AlertColor'
+        description:
+          type: ['string', 'null']
+          maxLength: 500
+          description: Descrição opcional (sanitizada para texto puro no servidor).
+        conditions:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/RuleConditionDto'
+        version:
+          type: ['integer', 'null']
+          format: int64
+          minimum: 0
+          description: Obrigatório em `PUT` para concorrência otimista; ignorado em `POST`.
+
+    CustomAlertResponse:
+      type: object
+      required: [id, name, icon, color, conditions, activeAssetCount, version, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        icon:
+          $ref: '#/components/schemas/AlertIcon'
+        color:
+          $ref: '#/components/schemas/AlertColor'
+        description:
+          type: ['string', 'null']
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleConditionDto'
+        activeAssetCount:
+          type: integer
+          minimum: 0
+          description: Contagem imediata de ativos no Top 250 satisfazendo o alerta após avaliação instantânea.
+        version:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CustomAlertListResponse:
+      type: object
+      required: [items, maxAllowed]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomAlertResponse'
+        maxAllowed:
+          type: integer
+          example: 50
+
+    IndicatorSchemaSpec:
+      type: object
+      required: [indicator, label, requiresTimeframe, allowedTimeframes, allowedParameters, allowedOperators, supportsNumericThreshold]
+      properties:
+        indicator:
+          $ref: '#/components/schemas/IndicatorType'
+        label:
+          type: string
+        requiresTimeframe:
+          type: boolean
+        allowedTimeframes:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleTimeframe'
+        allowedTimeframesByParameter:
+          type: ['object', 'null']
+          description: Restrição granular de tempos gráficos por parâmetro/horizonte (ex. `EMA_12_X_EMA_50 -> [1h, 4h, 1d]`, `EMA_9_X_12 -> [1d]`).
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/RuleTimeframe'
+        allowedParameters:
+          type: array
+          items:
+            type: string
+        allowedOperators:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComparisonOperator'
+        allowedCategoricalStates:
+          type: array
+          items:
+            type: string
+        supportsNumericThreshold:
+          type: boolean
+        numericMin:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        numericMax:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        numericUnit:
+          type: ['string', 'null']
+          example: USD
+
+    BuilderSchemaResponse:
+      type: object
+      required: [icons, colors, indicators, maxConditionsPerAlert, maxCustomAlertsPerOwner]
+      properties:
+        icons:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertIcon'
+        colors:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertColor'
+        indicators:
+          type: array
+          items:
+            $ref: '#/components/schemas/IndicatorSchemaSpec'
+        maxConditionsPerAlert:
+          type: integer
+          example: 10
+        maxCustomAlertsPerOwner:
+          type: integer
+          example: 50
+
+    MonitorPreferenceUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [activeMode, selectedFilterIds, soundAlertEnabled, version]
+      properties:
+        activeMode:
+          $ref: '#/components/schemas/MonitorMode'
+        selectedFilterIds:
+          type: array
+          maxItems: 30
+          items:
+            type: string
+            format: uuid
+        soundAlertEnabled:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+
+    MonitorPreferenceResponse:
+      type: object
+      required: [activeMode, selectedFilterIds, soundAlertEnabled, preferredCurrency, version, updatedAt]
+      properties:
+        activeMode:
+          $ref: '#/components/schemas/MonitorMode'
+        selectedFilterIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        soundAlertEnabled:
+          type: boolean
+        preferredCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        version:
+          type: integer
+          format: int64
+        updatedAt:
+          type: string
+          format: date-time
+
+    OhlcvPoint:
+      type: object
+      required: [time, open, high, low, close, volume]
+      properties:
+        time:
+          type: string
+          format: date-time
+        open:
+          $ref: '#/components/schemas/DecimalString'
+        high:
+          $ref: '#/components/schemas/DecimalString'
+        low:
+          $ref: '#/components/schemas/DecimalString'
+        close:
+          $ref: '#/components/schemas/DecimalString'
+        volume:
+          $ref: '#/components/schemas/DecimalString'
+        rsi14:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+
+    QuickChartResponse:
+      type: object
+      required: [assetSymbol, assetName, timeframe, currency, candles, asOf, stale, disclaimer]
+      properties:
+        assetSymbol:
+          type: string
+          example: SOL
+        assetName:
+          type: string
+          example: Solana
+        marketCapRank:
+          type: ['integer', 'null']
+        isStablecoin:
+          type: boolean
+        timeframe:
+          $ref: '#/components/schemas/ChartTimeframe'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        candles:
+          type: array
+          items:
+            $ref: '#/components/schemas/OhlcvPoint'
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        disclaimer:
+          type: string
+
+    FieldViolation:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        rejectedValue:
+          type: ['string', 'null']
+          description: Representação textual do valor rejeitado (nulo ou mascarado quando não aplicável).
+
+    ProblemDetail:
+      type: object
+      additionalProperties: true
+      required: [type, title, status, detail, code, timestamp, traceId]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - LOGICAL_CONTRADICTION
+            - RESOURCE_NOT_FOUND
+            - BUSINESS_RULE_VIOLATION
+            - IDEMPOTENCY_CONFLICT
+            - OPTIMISTIC_LOCK_CONFLICT
+            - FILTER_DETAILS_UNAVAILABLE
+            - RATE_LIMIT_EXCEEDED
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldViolation'

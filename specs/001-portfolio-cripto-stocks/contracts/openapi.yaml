@@ -1,0 +1,2051 @@
+openapi: 3.1.0
+info:
+  title: Crypto & Stocks Platform — Portfolio Module API
+  version: 1.0.0
+  summary: Contrato REST OpenAPI 3.1 do módulo Portfólio (Criptomoedas e Ações Americanas)
+  description: >
+    API stateless do módulo `com.cryptostocks.portfolio` (Feature 001).
+    Todos os valores financeiros são serializados como strings decimais exatas (sem notação científica e sem float/double),
+    timestamps em ISO-8601 UTC, validação estrita (@Valid), sanitização anti-XSS em textos livres,
+    rate limiting Bucket4j e tratamento centralizado de erros segundo RFC 9457 (ProblemDetail).
+    Postura estritamente informativa e não-custodial (sem chaves de corretora e sem DCA automático).
+servers:
+  - url: http://localhost:8080
+    description: Instância local de desenvolvimento (Spring Boot 4.1.3)
+
+# Fase 1: acesso aberto isolado por owner_id + PostgreSQL FORCE ROW LEVEL SECURITY.
+# Fase 2: ativar bearerAuth (JWT/OAuth2) definido em components.securitySchemes.
+security: []
+
+tags:
+  - name: Overview
+    description: Cabeçalho consolidado, Panorama Geral, Posições Encerradas e snapshot de atualização 60s
+  - name: Contributions
+    description: Cadastro idempotente, edição, anotações e exclusão de lotes manuais de aporte
+  - name: Withdrawals
+    description: Registro idempotente e exclusão de retiradas (Custo Médio Proporcional, incluindo Sem Carteira)
+  - name: Wallets
+    description: Gestão multi-carteiras ilimitada (criação idempotente) e exclusão não-destrutiva
+  - name: PrivacyAndNotes
+    description: Privacidade visual em duas camadas e anotações independentes por ativo
+  - name: Favorites
+    description: Painel de favoritos segregado por classe e sincronizado com o Radar (Cripto)
+  - name: Analytics
+    description: Distribuição/Alocação (100%), Rentabilidade Histórica (Semanal/Mensal/Anual) e Sentimento Cripto
+  - name: Preferences
+    description: Preferências persistidas de filtro, visualização e estado expandido
+
+paths:
+  /api/v1/portfolio/overview:
+    get:
+      tags: [Overview]
+      operationId: getPortfolioOverview
+      summary: Obtém o cabeçalho consolidado e o Panorama Geral da classe de ativo ativa
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+        - $ref: '#/components/parameters/WalletIdsParam'
+        - $ref: '#/components/parameters/IncludeUnassignedParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+        - name: sort
+          in: query
+          description: Campo e direção validados por allowlist estrita (anti-SQLi)
+          schema:
+            type: string
+            enum:
+              - currentBalance,desc
+              - currentBalance,asc
+              - profitLossPct,desc
+              - profitLossPct,asc
+              - profitLossAmount,desc
+              - profitLossAmount,asc
+              - totalContributed,desc
+              - totalContributed,asc
+              - assetSymbol,asc
+              - assetSymbol,desc
+            default: currentBalance,desc
+      responses:
+        '200':
+          description: Visão consolidada do Portfólio respeitando filtro multi-carteiras e privacidade em duas camadas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioOverviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/positions/closed:
+    get:
+      tags: [Overview]
+      operationId: listClosedPositions
+      summary: Lista Posições Encerradas (ativos com quantidade líquida zerada e histórico preservado)
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+        - $ref: '#/components/parameters/WalletIdsParam'
+        - $ref: '#/components/parameters/IncludeUnassignedParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+        - name: sort
+          in: query
+          description: Campo e direção validados por allowlist estrita (anti-SQLi)
+          schema:
+            type: string
+            enum:
+              - closedAtDate,desc
+              - closedAtDate,asc
+              - assetSymbol,asc
+              - assetSymbol,desc
+              - totalHistoricalContributions,desc
+              - totalHistoricalContributions,asc
+            default: closedAtDate,desc
+      responses:
+        '200':
+          description: Lista paginada de posições encerradas na classe e filtro selecionados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClosedPositionsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/positions/{assetId}/ledger:
+    get:
+      tags: [Overview]
+      operationId: getAssetLedger
+      summary: Abre o Detalhamento dos Aportes (extrato unificado de lotes e retiradas do ativo)
+      parameters:
+        - $ref: '#/components/parameters/AssetIdPathParam'
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+        - $ref: '#/components/parameters/WalletIdsParam'
+        - $ref: '#/components/parameters/IncludeUnassignedParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+        - name: sort
+          in: query
+          description: Campo e direção validados por allowlist estrita (anti-SQLi)
+          schema:
+            type: string
+            enum:
+              - operationDate,desc
+              - operationDate,asc
+              - amount,desc
+              - amount,asc
+            default: operationDate,desc
+      responses:
+        '200':
+          description: Extrato detalhado paginado do ativo com lotes individuais, taxas, notas e retiradas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetLedgerResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/quotes/snapshot:
+    get:
+      tags: [Overview]
+      operationId: getPortfolioQuoteSnapshot
+      summary: Snapshot leve de cotações e taxas cambiais para o ciclo fixo de 60 segundos
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+      responses:
+        '200':
+          description: Cotações atuais em cache compartilhado (60s) e câmbio USD/BRL/EUR com metadados de frescor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteSnapshotResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/assets/search:
+    get:
+      tags: [Contributions]
+      operationId: searchPortfolioAssets
+      summary: Busca ativos elegíveis estritamente na classe ativa com cotação pré-preenchida
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+        - name: query
+          in: query
+          required: true
+          description: Nome ou ticker/símbolo do ativo
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: '^[A-Za-z0-9 .\-/]+$'
+        - name: limit
+          in: query
+          description: Quantidade máxima de resultados top-N para autocomplete
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Lista de ativos compatíveis com a classe ativa e cotação de mercado atual
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/assets/held:
+    get:
+      tags: [Withdrawals]
+      operationId: listHeldAssetsForWithdrawal
+      summary: Lista exclusivamente os ativos atualmente detidos (saldo > 0) e saldos por carteira incluindo Sem Carteira
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+      responses:
+        '200':
+          description: Ativos elegíveis para retirada e origens válidas com saldo disponível
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeldAssetsResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/contributions:
+    post:
+      tags: [Contributions]
+      operationId: createContribution
+      summary: Registra aporte manual idempotente (com preço pré-preenchido editável, data histórica e dedução automática de taxa)
+      description: >
+        Exige cabeçalho `Idempotency-Key` (UUID v4) persistido atomicamente em `pf_idempotency_record`.
+        Reenvios com a mesma chave e payload idêntico (mesmo hash SHA-256) retornam replay determinístico (`200`/`201`)
+        com exatamente o mesmo corpo de resposta sem duplicar o lote; reenvios com a mesma chave e payload divergente
+        retornam `409 Conflict` (`code: IDEMPOTENCY_CONFLICT`) em RFC 9457 `ProblemDetail`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateContributionRequest'
+      responses:
+        '200':
+          description: Replay idempotente — `Idempotency-Key` já processada com hash SHA-256 idêntico; retorna o mesmo payload original sem criar lote duplicado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributionLotResponse'
+        '201':
+          description: Lote de aporte criado e posição recalculada (primeira execução da chave `Idempotency-Key`, ou replay preservando status original `201` e payload idêntico)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributionLotResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflictProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/contributions/{lotId}:
+    put:
+      tags: [Contributions]
+      operationId: updateContribution
+      summary: Edita lote de aporte (preço, data, valor, taxa, carteira e nota) com guarda de saldo negativo
+      parameters:
+        - $ref: '#/components/parameters/LotIdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateContributionRequest'
+      responses:
+        '200':
+          description: Lote atualizado e métricas recalculadas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributionLotResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    delete:
+      tags: [Contributions]
+      operationId: deleteContribution
+      summary: Exclui lote de aporte (bloqueia se saldo líquido ficar negativo frente a retiradas existentes)
+      parameters:
+        - $ref: '#/components/parameters/LotIdPathParam'
+      responses:
+        '204':
+          description: Lote excluído e portfólio recalculado
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/contributions/{lotId}/note:
+    patch:
+      tags: [PrivacyAndNotes]
+      operationId: updateContributionNote
+      summary: Cria, edita ou remove anotação livre específica de um lote de aporte
+      parameters:
+        - $ref: '#/components/parameters/LotIdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LotNoteRequest'
+      responses:
+        '200':
+          description: Anotação do lote atualizada de forma independente da anotação do ativo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributionLotResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/withdrawals:
+    post:
+      tags: [Withdrawals]
+      operationId: createWithdrawal
+      summary: Registra retirada idempotente (venda/saque) sob Custo Médio Proporcional a partir de carteira com saldo ou Sem Carteira
+      description: >
+        Exige cabeçalho `Idempotency-Key` (UUID v4) persistido atomicamente em `pf_idempotency_record`.
+        Reenvios com a mesma chave e payload idêntico retornam replay determinístico (`200`/`201`) com o mesmo corpo
+        de resposta sem duplicar o saque; reenvios com payload divergente retornam `409 Conflict` (`code: IDEMPOTENCY_CONFLICT`)
+        em RFC 9457 `ProblemDetail`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWithdrawalRequest'
+      responses:
+        '200':
+          description: Replay idempotente — `Idempotency-Key` já processada com hash SHA-256 idêntico; retorna o mesmo payload original sem duplicar a retirada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WithdrawalResponse'
+        '201':
+          description: Retirada registrada e posição recalculada sob Custo Médio Proporcional (primeira execução ou replay preservando status original `201` e payload idêntico)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WithdrawalResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflictProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/withdrawals/{withdrawalId}:
+    delete:
+      tags: [Withdrawals]
+      operationId: deleteWithdrawal
+      summary: Exclui registro de retirada e recalcula o extrato e a posição do ativo
+      parameters:
+        - name: withdrawalId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Retirada excluída com sucesso
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/wallets:
+    get:
+      tags: [Wallets]
+      operationId: listWallets
+      summary: Lista todas as carteiras (capacidade ilimitada) e o desempenho segmentado das carteiras com aportes
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+      responses:
+        '200':
+          description: Cadastro de carteiras e métricas segmentadas (incluindo Sem Carteira quando houver operações)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletsResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    post:
+      tags: [Wallets]
+      operationId: createWallet
+      summary: Cria nova carteira idempotente compartilhada entre Cripto e Ações Americanas
+      description: >
+        Exige cabeçalho `Idempotency-Key` (UUID v4) persistido atomicamente em `pf_idempotency_record`.
+        Reenvios com a mesma chave e payload idêntico retornam replay determinístico (`200`/`201`) com a carteira original;
+        reenvios com payload divergente retornam `409 Conflict` (`code: IDEMPOTENCY_CONFLICT`); nomes de carteira duplicados
+        com nova chave retornam `409 Conflict` (`code: DUPLICATE_RESOURCE`).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletUpsertRequest'
+      responses:
+        '200':
+          description: Replay idempotente — `Idempotency-Key` já processada com hash SHA-256 idêntico; retorna a mesma carteira sem duplicidade
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletSummary'
+        '201':
+          description: Carteira criada com nome sanitizado (primeira execução ou replay preservando status original `201` e payload idêntico)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletSummary'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '409':
+          description: Conflito de unicidade de nome de carteira (`DUPLICATE_RESOURCE`) ou reuso de `Idempotency-Key` com payload divergente (`IDEMPOTENCY_CONFLICT`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/wallets/{walletId}:
+    put:
+      tags: [Wallets]
+      operationId: renameWallet
+      summary: Renomeia carteira existente validando unicidade e sanitização
+      parameters:
+        - $ref: '#/components/parameters/WalletIdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletUpsertRequest'
+      responses:
+        '200':
+          description: Carteira atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletSummary'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    delete:
+      tags: [Wallets]
+      operationId: deleteWalletNonDestructive
+      summary: Exclui apenas a carteira reclassificando aportes e retiradas vinculados para Sem Carteira
+      parameters:
+        - $ref: '#/components/parameters/WalletIdPathParam'
+      responses:
+        '200':
+          description: Carteira removida sem perda de dados; operações preservadas em Sem Carteira
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletDeletedResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/assets/{assetId}/privacy:
+    put:
+      tags: [PrivacyAndNotes]
+      operationId: setAssetPrivacyFlag
+      summary: Camada 1 — Define se o ativo individual é visível ou ocultável pelo olho mestre
+      parameters:
+        - $ref: '#/components/parameters/AssetIdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetPrivacyRequest'
+      responses:
+        '200':
+          description: Marcação individual de privacidade atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSettingsResponse'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/privacy/master:
+    put:
+      tags: [PrivacyAndNotes]
+      operationId: setMasterPrivacyEye
+      summary: Camada 2 — Ativa ou desativa o olho mestre global de privacidade visual
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MasterPrivacyRequest'
+      responses:
+        '200':
+          description: Estado do olho mestre atualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MasterPrivacyResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/assets/{assetId}/note:
+    put:
+      tags: [PrivacyAndNotes]
+      operationId: upsertAssetNote
+      summary: Cria, edita ou remove anotação livre no nível do ativo (independente dos lotes)
+      parameters:
+        - $ref: '#/components/parameters/AssetIdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetNoteRequest'
+      responses:
+        '200':
+          description: Anotação do ativo salva ou removida
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSettingsResponse'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/favorites:
+    get:
+      tags: [Favorites]
+      operationId: listFavorites
+      summary: Lista ativos favoritos segregados pela classe de ativo selecionada
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+      responses:
+        '200':
+          description: Painel de favoritos da classe ativa com cotação atual
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FavoritesResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/favorites/{assetId}:
+    put:
+      tags: [Favorites]
+      operationId: addFavorite
+      summary: Adiciona ativo aos favoritos (idempotente; sincronizado com Radar em Cripto)
+      parameters:
+        - $ref: '#/components/parameters/AssetIdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FavoriteActionRequest'
+      responses:
+        '200':
+          description: Ativo presente nos favoritos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FavoriteItem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    delete:
+      tags: [Favorites]
+      operationId: removeFavorite
+      summary: Remove ativo dos favoritos na classe especificada
+      parameters:
+        - $ref: '#/components/parameters/AssetIdPathParam'
+        - $ref: '#/components/parameters/AssetClassParam'
+      responses:
+        '204':
+          description: Favorito removido
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/allocation:
+    get:
+      tags: [Analytics]
+      operationId: getPortfolioAllocation
+      summary: Obtém distribuição percentual atual (totalizando 100%) dos ativos ativos visíveis
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/CurrencyParam'
+        - $ref: '#/components/parameters/WalletIdsParam'
+        - $ref: '#/components/parameters/IncludeUnassignedParam'
+      responses:
+        '200':
+          description: Fatias de alocação percentual somando rigorosamente 100.00%
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllocationResponse'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/profitability:
+    get:
+      tags: [Analytics]
+      operationId: getPortfolioProfitability
+      summary: Obtém curvas de rentabilidade histórica (Semanal/Mensal/Anual) comparativas ou por ativo único
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - name: granularity
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ProfitabilityGranularity'
+            default: MONTHLY
+        - name: assetId
+          in: query
+          required: false
+          description: Quando informado, isola a curva histórica de um único ativo
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/WalletIdsParam'
+        - $ref: '#/components/parameters/IncludeUnassignedParam'
+      responses:
+        '200':
+          description: Séries históricas percentuais ajustadas ao histórico real disponível
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfitabilityResponse'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/sentiment:
+    get:
+      tags: [Analytics]
+      operationId: getCryptoSentimentPanel
+      summary: Obtém pontuação informativa de sentimento para criptoativos elegíveis (omitindo baixa capitalização sem erro)
+      parameters:
+        - $ref: '#/components/parameters/AssetClassParam'
+        - $ref: '#/components/parameters/WalletIdsParam'
+        - $ref: '#/components/parameters/IncludeUnassignedParam'
+      responses:
+        '200':
+          description: Painel informativo de sentimento (não aplicável a US_STOCK; omite rank 2000-3000+ graciosamente)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SentimentPanelResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/portfolio/preferences:
+    get:
+      tags: [Preferences]
+      operationId: getPortfolioPreferences
+      summary: Obtém preferências persistidas do Portfólio (moeda ativa, filtro de carteiras, privacidade e gráfico)
+      responses:
+        '200':
+          description: Estado atual das preferências do Portfólio
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioPreferencesResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+    put:
+      tags: [Preferences]
+      operationId: updatePortfolioPreferences
+      summary: Atualiza preferências de visualização do Portfólio (exige >= 1 carteira quando filtro personalizado está ativo)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePortfolioPreferencesRequest'
+      responses:
+        '200':
+          description: Preferências persistidas com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioPreferencesResponse'
+        '422':
+          $ref: '#/components/responses/UnprocessableProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        Autenticação Bearer JWT/OAuth2 preparada para a Fase 2 (multiusuário).
+        Na Fase 1 (`security: []`), o acesso é aberto com isolamento transacional por
+        `owner_id` padrão da instância + PostgreSQL `FORCE ROW LEVEL SECURITY` via `OwnerContextPort`.
+
+  parameters:
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        Chave UUID v4 gerada pelo cliente para garantir idempotência em mutações financeiras
+        e criação de carteiras (`pf_idempotency_record`). Reenvios com a mesma chave e payload
+        idêntico retornam o payload original (`200`/`201`) sem duplicar lançamentos; reenvios
+        com payload divergente (hash SHA-256 diferente) retornam `409 Conflict` (`IDEMPOTENCY_CONFLICT`).
+      schema:
+        type: string
+        format: uuid
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: Índice de página baseado em zero (`0..N`)
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    SizeParam:
+      name: size
+      in: query
+      required: false
+      description: Quantidade de itens por página
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 250
+        default: 50
+    AssetClassParam:
+      name: assetClass
+      in: query
+      required: true
+      description: Partição estrita entre Criptomoedas e Ações Americanas
+      schema:
+        $ref: '#/components/schemas/AssetClass'
+    CurrencyParam:
+      name: currency
+      in: query
+      required: false
+      description: Moeda de exibição (padrão global USD)
+      schema:
+        $ref: '#/components/schemas/CurrencyCode'
+        default: USD
+    WalletIdsParam:
+      name: walletIds
+      in: query
+      required: false
+      description: Lista opcional de UUIDs de carteiras para filtrar o Portfólio
+      schema:
+        type: array
+        items:
+          type: string
+          format: uuid
+    IncludeUnassignedParam:
+      name: includeUnassigned
+      in: query
+      required: false
+      description: Quando true, inclui operações classificadas como Sem Carteira no escopo do filtro
+      schema:
+        type: boolean
+        default: true
+    AssetIdPathParam:
+      name: assetId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    LotIdPathParam:
+      name: lotId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WalletIdPathParam:
+      name: walletId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    AssetClass:
+      type: string
+      enum: [CRYPTO, US_STOCK]
+
+    CurrencyCode:
+      type: string
+      enum: [USD, BRL, EUR]
+
+    ProfitabilityGranularity:
+      type: string
+      enum: [WEEKLY, MONTHLY, YEARLY]
+
+    TrendSignal:
+      type: string
+      enum: [STRONG_UP, UP, NEUTRAL, DOWN, STRONG_DOWN, UNAVAILABLE]
+
+    DataStatus:
+      type: string
+      enum: [FRESH, STALE, MARKET_CLOSED]
+
+    DecimalString:
+      type: string
+      format: decimal
+      pattern: '^-?\d+(\.\d+)?$'
+      description: Representação decimal exata de BigDecimal (nunca notação científica, nunca double/float)
+
+    PortfolioHeaderSummary:
+      type: object
+      required:
+        - totalContributed
+        - currentBalance
+        - profitLossAmount
+        - profitLossPct
+      properties:
+        totalContributed:
+          $ref: '#/components/schemas/DecimalString'
+        currentBalance:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossPct:
+          $ref: '#/components/schemas/DecimalString'
+
+    ConsolidatedPositionItem:
+      type: object
+      required:
+        - assetId
+        - assetClass
+        - assetSymbol
+        - assetName
+        - currentPrice
+        - quantity
+        - totalContributed
+        - currentBalance
+        - weightedAveragePrice
+        - profitLossAmount
+        - profitLossPct
+        - trendSignal
+        - hideable
+        - hasAssetNote
+        - favorite
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        marketCapRank:
+          type: [integer, 'null']
+        currentPrice:
+          $ref: '#/components/schemas/DecimalString'
+        quantity:
+          $ref: '#/components/schemas/DecimalString'
+        totalContributed:
+          $ref: '#/components/schemas/DecimalString'
+        currentBalance:
+          $ref: '#/components/schemas/DecimalString'
+        weightedAveragePrice:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossPct:
+          $ref: '#/components/schemas/DecimalString'
+        trendSignal:
+          $ref: '#/components/schemas/TrendSignal'
+        hideable:
+          type: boolean
+        assetNote:
+          type: [string, 'null']
+        hasAssetNote:
+          type: boolean
+        favorite:
+          type: boolean
+
+    PortfolioOverviewResponse:
+      type: object
+      required:
+        - assetClass
+        - currency
+        - header
+        - positions
+        - page
+        - size
+        - totalElements
+        - totalPages
+        - closedPositionCount
+        - privacyActive
+        - hiddenAssetCount
+        - refreshIntervalSeconds
+        - quotesAsOf
+        - fxAsOf
+        - stale
+        - dataStatus
+        - disclaimer
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        header:
+          $ref: '#/components/schemas/PortfolioHeaderSummary'
+          description: Sempre consolida 100% das posições ativas visíveis no escopo de carteiras filtrado, independente da página atual
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConsolidatedPositionItem'
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+        totalElements:
+          type: integer
+          format: int64
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+        closedPositionCount:
+          type: integer
+          minimum: 0
+        privacyActive:
+          type: boolean
+        hiddenAssetCount:
+          type: integer
+          minimum: 0
+        refreshIntervalSeconds:
+          type: integer
+          const: 60
+        quotesAsOf:
+          type: string
+          format: date-time
+        fxAsOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: '#/components/schemas/DataStatus'
+        disclaimer:
+          type: string
+
+    ClosedPositionItem:
+      type: object
+      required:
+        - assetId
+        - assetClass
+        - assetSymbol
+        - assetName
+        - lastAveragePrice
+        - totalHistoricalContributions
+        - totalHistoricalWithdrawals
+        - closedAtDate
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        lastAveragePrice:
+          $ref: '#/components/schemas/DecimalString'
+        totalHistoricalContributions:
+          $ref: '#/components/schemas/DecimalString'
+        totalHistoricalWithdrawals:
+          $ref: '#/components/schemas/DecimalString'
+        closedAtDate:
+          type: string
+          format: date
+
+    ClosedPositionsResponse:
+      type: object
+      required: [assetClass, currency, items, page, size, totalElements, totalPages]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClosedPositionItem'
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+        totalElements:
+          type: integer
+          format: int64
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+
+    LedgerEntryItem:
+      type: object
+      required:
+        - id
+        - type
+        - operationDate
+        - walletName
+        - unitPrice
+        - amount
+        - quantity
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [CONTRIBUTION, WITHDRAWAL]
+        operationDate:
+          type: string
+          format: date
+        walletId:
+          type: [string, 'null']
+          format: uuid
+        walletName:
+          type: string
+          description: Nome da carteira ou "Sem Carteira"
+        unitPrice:
+          $ref: '#/components/schemas/DecimalString'
+        amount:
+          $ref: '#/components/schemas/DecimalString'
+        feeAmount:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        quantity:
+          $ref: '#/components/schemas/DecimalString'
+        individualProfitLossAmount:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        individualProfitLossPct:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        note:
+          type: [string, 'null']
+        inputCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        createdAt:
+          type: string
+          format: date-time
+
+    AssetLedgerResponse:
+      type: object
+      required:
+        - assetId
+        - assetClass
+        - assetSymbol
+        - assetName
+        - currency
+        - status
+        - currentPrice
+        - netQuantity
+        - totalContributed
+        - currentBalance
+        - weightedAveragePrice
+        - profitLossAmount
+        - profitLossPct
+        - entries
+        - page
+        - size
+        - totalElements
+        - totalPages
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        status:
+          type: string
+          enum: [ACTIVE, CLOSED]
+        currentPrice:
+          $ref: '#/components/schemas/DecimalString'
+        netQuantity:
+          $ref: '#/components/schemas/DecimalString'
+        totalContributed:
+          $ref: '#/components/schemas/DecimalString'
+        currentBalance:
+          $ref: '#/components/schemas/DecimalString'
+        weightedAveragePrice:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossPct:
+          $ref: '#/components/schemas/DecimalString'
+        assetNote:
+          type: [string, 'null']
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntryItem'
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+        totalElements:
+          type: integer
+          format: int64
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+
+    QuoteSnapshotItem:
+      type: object
+      required: [assetId, assetSymbol, price, change24hPct]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetSymbol:
+          type: string
+        price:
+          $ref: '#/components/schemas/DecimalString'
+        change24hPct:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+
+    QuoteSnapshotResponse:
+      type: object
+      required:
+        - assetClass
+        - currency
+        - refreshIntervalSeconds
+        - quotesAsOf
+        - fxAsOf
+        - stale
+        - dataStatus
+        - fxRatesFromUsd
+        - items
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        refreshIntervalSeconds:
+          type: integer
+          const: 60
+        quotesAsOf:
+          type: string
+          format: date-time
+        fxAsOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: '#/components/schemas/DataStatus'
+        fxRatesFromUsd:
+          type: object
+          required: [USD, BRL, EUR]
+          properties:
+            USD:
+              $ref: '#/components/schemas/DecimalString'
+            BRL:
+              $ref: '#/components/schemas/DecimalString'
+            EUR:
+              $ref: '#/components/schemas/DecimalString'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuoteSnapshotItem'
+
+    AssetSearchItem:
+      type: object
+      required: [assetId, assetClass, assetSymbol, assetName, currentPrice]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        marketCapRank:
+          type: [integer, 'null']
+        currentPrice:
+          $ref: '#/components/schemas/DecimalString'
+
+    AssetSearchResponse:
+      type: object
+      required: [assetClass, currency, asOf, stale, items]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetSearchItem'
+
+    HeldWalletBalance:
+      type: object
+      required: [walletName, availableQuantity, availableValue]
+      properties:
+        walletId:
+          type: [string, 'null']
+          format: uuid
+          description: UUID da carteira ou null para Sem Carteira
+        walletName:
+          type: string
+        availableQuantity:
+          $ref: '#/components/schemas/DecimalString'
+        availableValue:
+          $ref: '#/components/schemas/DecimalString'
+
+    HeldAssetItem:
+      type: object
+      required:
+        - assetId
+        - assetSymbol
+        - assetName
+        - currentPrice
+        - totalAvailableQuantity
+        - wallets
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        currentPrice:
+          $ref: '#/components/schemas/DecimalString'
+        totalAvailableQuantity:
+          $ref: '#/components/schemas/DecimalString'
+        wallets:
+          type: array
+          items:
+            $ref: '#/components/schemas/HeldWalletBalance'
+
+    HeldAssetsResponse:
+      type: object
+      required: [assetClass, currency, items]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/HeldAssetItem'
+
+    CreateContributionRequest:
+      type: object
+      required:
+        - assetId
+        - assetClass
+        - operationDate
+        - currency
+        - unitPrice
+        - grossAmount
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        walletId:
+          type: [string, 'null']
+          format: uuid
+          description: Carteira de destino (null permitido apenas para Sem Carteira)
+        operationDate:
+          type: string
+          format: date
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        unitPrice:
+          $ref: '#/components/schemas/DecimalString'
+        grossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        feeAmount:
+          $ref: '#/components/schemas/DecimalString'
+          default: '0'
+        note:
+          type: [string, 'null']
+          maxLength: 1000
+
+    UpdateContributionRequest:
+      type: object
+      required:
+        - operationDate
+        - currency
+        - unitPrice
+        - grossAmount
+      properties:
+        walletId:
+          type: [string, 'null']
+          format: uuid
+        operationDate:
+          type: string
+          format: date
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        unitPrice:
+          $ref: '#/components/schemas/DecimalString'
+        grossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        feeAmount:
+          $ref: '#/components/schemas/DecimalString'
+          default: '0'
+        note:
+          type: [string, 'null']
+          maxLength: 1000
+
+    LotNoteRequest:
+      type: object
+      properties:
+        note:
+          type: [string, 'null']
+          maxLength: 1000
+
+    ContributionLotResponse:
+      type: object
+      required:
+        - id
+        - assetId
+        - assetClass
+        - assetSymbol
+        - assetName
+        - walletName
+        - operationDate
+        - currency
+        - unitPrice
+        - grossAmount
+        - feeAmount
+        - netInvestedAmount
+        - netQuantity
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        walletId:
+          type: [string, 'null']
+          format: uuid
+        walletName:
+          type: string
+        operationDate:
+          type: string
+          format: date
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        unitPrice:
+          $ref: '#/components/schemas/DecimalString'
+        grossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        feeAmount:
+          $ref: '#/components/schemas/DecimalString'
+        netInvestedAmount:
+          $ref: '#/components/schemas/DecimalString'
+        netQuantity:
+          $ref: '#/components/schemas/DecimalString'
+        note:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateWithdrawalRequest:
+      type: object
+      required:
+        - assetId
+        - assetClass
+        - operationDate
+        - currency
+        - unitPrice
+        - amount
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        walletId:
+          type: [string, 'null']
+          format: uuid
+          description: Carteira de origem com saldo ou null para retirar diretamente de Sem Carteira
+        operationDate:
+          type: string
+          format: date
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        unitPrice:
+          $ref: '#/components/schemas/DecimalString'
+        amount:
+          $ref: '#/components/schemas/DecimalString'
+        note:
+          type: [string, 'null']
+          maxLength: 1000
+
+    WithdrawalResponse:
+      type: object
+      required:
+        - id
+        - assetId
+        - assetClass
+        - assetSymbol
+        - walletName
+        - operationDate
+        - currency
+        - unitPrice
+        - amount
+        - quantitySold
+        - remainingAssetQuantity
+        - positionClosed
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        walletId:
+          type: [string, 'null']
+          format: uuid
+        walletName:
+          type: string
+        operationDate:
+          type: string
+          format: date
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        unitPrice:
+          $ref: '#/components/schemas/DecimalString'
+        amount:
+          $ref: '#/components/schemas/DecimalString'
+        quantitySold:
+          $ref: '#/components/schemas/DecimalString'
+        remainingAssetQuantity:
+          $ref: '#/components/schemas/DecimalString'
+        positionClosed:
+          type: boolean
+        note:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+
+    WalletUpsertRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    WalletSummary:
+      type: object
+      required:
+        - name
+        - unassignedBucket
+        - hasLinkedContributions
+        - activeAssetCount
+        - totalContributed
+        - currentBalance
+        - profitLossAmount
+        - profitLossPct
+      properties:
+        id:
+          type: [string, 'null']
+          format: uuid
+          description: UUID da carteira cadastrada ou null para o bucket virtual Sem Carteira
+        name:
+          type: string
+        unassignedBucket:
+          type: boolean
+        hasLinkedContributions:
+          type: boolean
+        activeAssetCount:
+          type: integer
+          minimum: 0
+        totalContributed:
+          $ref: '#/components/schemas/DecimalString'
+        currentBalance:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossAmount:
+          $ref: '#/components/schemas/DecimalString'
+        profitLossPct:
+          $ref: '#/components/schemas/DecimalString'
+
+    WalletsResponse:
+      type: object
+      required: [assetClass, currency, wallets, activePerformanceSummaries]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        wallets:
+          type: array
+          description: Todas as carteiras cadastradas disponíveis para seleção em Cripto e Ações EUA
+          items:
+            $ref: '#/components/schemas/WalletSummary'
+        activePerformanceSummaries:
+          type: array
+          description: Desempenho segmentado apenas das carteiras (e Sem Carteira) com aportes vinculados
+          items:
+            $ref: '#/components/schemas/WalletSummary'
+
+    WalletDeletedResponse:
+      type: object
+      required:
+        - deletedWalletId
+        - reclassifiedContributionsCount
+        - reclassifiedWithdrawalsCount
+        - targetClassification
+      properties:
+        deletedWalletId:
+          type: string
+          format: uuid
+        reclassifiedContributionsCount:
+          type: integer
+          minimum: 0
+        reclassifiedWithdrawalsCount:
+          type: integer
+          minimum: 0
+        targetClassification:
+          type: string
+          const: Sem Carteira
+
+    AssetPrivacyRequest:
+      type: object
+      required: [assetClass, hideable]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        hideable:
+          type: boolean
+
+    MasterPrivacyRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+
+    MasterPrivacyResponse:
+      type: object
+      required: [masterPrivacyEnabled, updatedAt]
+      properties:
+        masterPrivacyEnabled:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+
+    AssetNoteRequest:
+      type: object
+      required: [assetClass]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+
+    AssetSettingsResponse:
+      type: object
+      required: [assetId, assetClass, hideable, updatedAt]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        hideable:
+          type: boolean
+        note:
+          type: [string, 'null']
+        updatedAt:
+          type: string
+          format: date-time
+
+    FavoriteActionRequest:
+      type: object
+      required: [assetClass]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+
+    FavoriteItem:
+      type: object
+      required: [assetId, assetClass, assetSymbol, assetName, currentPrice, createdAt]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        currentPrice:
+          $ref: '#/components/schemas/DecimalString'
+        change24hPct:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        createdAt:
+          type: string
+          format: date-time
+
+    FavoritesResponse:
+      type: object
+      required: [assetClass, currency, asOf, stale, items]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FavoriteItem'
+
+    AllocationSlice:
+      type: object
+      required: [assetId, assetSymbol, assetName, currentBalance, weightPct]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        currentBalance:
+          $ref: '#/components/schemas/DecimalString'
+        weightPct:
+          $ref: '#/components/schemas/DecimalString'
+
+    AllocationResponse:
+      type: object
+      required: [assetClass, currency, totalBalance, totalWeightPct, privacyActive, slices]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        totalBalance:
+          $ref: '#/components/schemas/DecimalString'
+        totalWeightPct:
+          $ref: '#/components/schemas/DecimalString'
+          description: Sempre 100.00 quando há ao menos um ativo visível, ou 0.00 quando vazio
+        privacyActive:
+          type: boolean
+        slices:
+          type: array
+          items:
+            $ref: '#/components/schemas/AllocationSlice'
+
+    ProfitabilityPoint:
+      type: object
+      required: [date, returnPct]
+      properties:
+        date:
+          type: string
+          format: date
+        returnPct:
+          $ref: '#/components/schemas/DecimalString'
+
+    ProfitabilitySeries:
+      type: object
+      required: [seriesKey, label, consolidated, points]
+      properties:
+        assetId:
+          type: [string, 'null']
+          format: uuid
+        seriesKey:
+          type: string
+        label:
+          type: string
+        consolidated:
+          type: boolean
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfitabilityPoint'
+
+    ProfitabilityResponse:
+      type: object
+      required:
+        - assetClass
+        - granularity
+        - truncatedToFirstContribution
+        - privacyActive
+        - series
+        - disclaimer
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        granularity:
+          $ref: '#/components/schemas/ProfitabilityGranularity'
+        filteredAssetId:
+          type: [string, 'null']
+          format: uuid
+        firstContributionDate:
+          type: [string, 'null']
+          format: date
+        truncatedToFirstContribution:
+          type: boolean
+        privacyActive:
+          type: boolean
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfitabilitySeries'
+        disclaimer:
+          type: string
+
+    SentimentItem:
+      type: object
+      required: [assetId, assetSymbol, assetName, score, label, asOf]
+      properties:
+        assetId:
+          type: string
+          format: uuid
+        assetSymbol:
+          type: string
+        assetName:
+          type: string
+        marketCapRank:
+          type: integer
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+        label:
+          type: string
+        asOf:
+          type: string
+          format: date-time
+
+    SentimentPanelResponse:
+      type: object
+      required: [assetClass, applicable, omittedLowCapCount, stale, items, disclaimer]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        applicable:
+          type: boolean
+          description: true apenas em CRYPTO; false em US_STOCK
+        omittedLowCapCount:
+          type: integer
+          minimum: 0
+          description: Quantidade de criptoativos de baixa capitalização (ex. rank 2000-3000+) omitidos graciosamente sem erro
+        asOf:
+          type: [string, 'null']
+          format: date-time
+        stale:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SentimentItem'
+        disclaimer:
+          type: string
+
+    PortfolioPreferencesResponse:
+      type: object
+      required:
+        - activeAssetClass
+        - currency
+        - masterPrivacyEnabled
+        - selectedWalletIds
+        - includeUnassignedWallet
+        - showClosedPositions
+        - profitabilityGranularity
+        - profitabilityExpanded
+        - updatedAt
+      properties:
+        activeAssetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        masterPrivacyEnabled:
+          type: boolean
+        selectedWalletIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        includeUnassignedWallet:
+          type: boolean
+        showClosedPositions:
+          type: boolean
+        profitabilityGranularity:
+          $ref: '#/components/schemas/ProfitabilityGranularity'
+        profitabilityAssetId:
+          type: [string, 'null']
+          format: uuid
+        profitabilityExpanded:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdatePortfolioPreferencesRequest:
+      type: object
+      properties:
+        activeAssetClass:
+          $ref: '#/components/schemas/AssetClass'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        masterPrivacyEnabled:
+          type: boolean
+        selectedWalletIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        includeUnassignedWallet:
+          type: boolean
+        showClosedPositions:
+          type: boolean
+        profitabilityGranularity:
+          $ref: '#/components/schemas/ProfitabilityGranularity'
+        profitabilityAssetId:
+          type: [string, 'null']
+          format: uuid
+        profitabilityExpanded:
+          type: boolean
+
+    ProblemViolation:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        rejectedValue:
+          type: [string, 'null']
+          description: Valor rejeitado sanitizado ou mascarado (opcional)
+
+    ProblemDetail:
+      type: object
+      description: RFC 9457 Problem Details (sem stack trace, SQL ou detalhes internos)
+      additionalProperties: true
+      required: [type, title, status, detail, code, timestamp, traceId]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - RESOURCE_NOT_FOUND
+            - BUSINESS_RULE_VIOLATION
+            - INSUFFICIENT_BALANCE
+            - DUPLICATE_RESOURCE
+            - IDEMPOTENCY_CONFLICT
+            - RATE_LIMIT_EXCEEDED
+            - UPSTREAM_UNAVAILABLE
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProblemViolation'
+
+  responses:
+    BadRequestProblem:
+      description: Requisição malformada, cabeçalho Idempotency-Key ausente/inválido ou parâmetro de ordenação/filtro inválido
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFoundProblem:
+      description: Recurso não encontrado no escopo do titular ativo
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ConflictProblem:
+      description: Conflito de unicidade (ex. nome de carteira duplicado)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    IdempotencyConflictProblem:
+      description: >
+        Conflito de idempotência: cabeçalho Idempotency-Key reutilizado na mesma operação com payload divergente
+        (hash SHA-256 diferente do registrado em pf_idempotency_record).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/idempotency-conflict
+            title: Conflito de Idempotency-Key
+            status: 409
+            detail: A chave Idempotency-Key informada já foi processada nesta operação com um payload diferente.
+            instance: /api/v1/portfolio/contributions
+            code: IDEMPOTENCY_CONFLICT
+            timestamp: '2026-11-26T15:30:00Z'
+            traceId: 4f8a9c12b7e3401a
+    UnprocessableProblem:
+      description: Violação de regra de negócio financeira ou validação de campo
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RateLimitProblem:
+      description: Limite de requisições excedido (Bucket4j)
+      headers:
+        Retry-After:
+          description: Segundos até liberação de novo token no balde
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'

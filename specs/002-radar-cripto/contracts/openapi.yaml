@@ -1,0 +1,1673 @@
+openapi: 3.1.0
+info:
+  title: Crypto & Stocks Platform — Radar Cripto API
+  version: 1.0.0
+  description: |
+    Contrato REST OpenAPI 3.1 do módulo **002 — Radar Cripto (Triagem Técnica Multi-Indicadores)**.
+    Cobre o cabeçalho macro persistente (cadência 15 min), as 11 visões tabulares técnicas sobre as
+    Top 250 criptomoedas (cadência 5 min, preservando stablecoins como sinal heurístico risk-off),
+    o motor componível de filtros encadeados em lógica E (AND) com whitelist estrita anti-SQLi,
+    o modal de gráfico inline (Volume, RSI, overlays como Bandas de Bollinger e 5 timeframes)
+    e a delegação de Favoritos Cripto unificados com o Portfólio (`001`).
+
+    **Aviso Não-Consultivo (FR-027 / Princípio VI)**: Todas as respostas têm caráter estritamente
+    informativo e analítico, sem constituir recomendação de compra, venda ou alocação.
+
+    **Precisão Decimal (Princípio II)**: Valores monetários, percentuais, osciladores e níveis
+    técnicos são serializados como strings decimais exatas (`WRITE_BIGDECIMAL_AS_PLAIN`, sem
+    notação científica e sem ponto flutuante binário).
+
+servers:
+  - url: http://localhost:8080
+    description: Ambiente local de desenvolvimento
+
+# Fase 1: acesso aberto sem login (isolamento de titularidade garantido por owner_id + PostgreSQL FORCE ROW LEVEL SECURITY).
+# Fase 2: autenticação JWT/OAuth2 pronta para ativação via components.securitySchemes.bearerAuth sem quebra de contrato.
+security: []
+
+tags:
+  - name: Macro
+    description: Cabeçalho macro persistente (Sentimento BTC, Dominância BTC, USD, Ouro)
+  - name: Metadata
+    description: Catálogo de visões e whitelist tipada de filtros encadeados
+  - name: ScreeningViews
+    description: As 11 visões tabulares técnicas do Radar Cripto com filtro encadeado AND
+  - name: InlineChart
+    description: Dados do modal de gráfico inline em 1 clique (Preço, Volume, RSI e overlays)
+  - name: Favorites
+    description: Favoritos Cripto unificados com o Portfólio (owner_id + RLS via shared FavoritePort)
+
+paths:
+  /api/v1/radar/macro:
+    get:
+      tags: [Macro]
+      operationId: getRadarMacroHeader
+      summary: Obter os 4 indicadores do cabeçalho macro persistente
+      description: |
+        Retorna Sentimento Diário do Bitcoin, Dominância do Bitcoin (%), Tendência do Dólar (USD)
+        e Tendência do Ouro em cadência de 15 min, com degradação graciosa isolada por indicador (FR-001, FR-002).
+      responses:
+        "200":
+          description: Cabeçalho macro retornado com status individual de frescor por indicador
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MacroHeaderResponse"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/radar/metadata:
+    get:
+      tags: [Metadata]
+      operationId: getRadarMetadata
+      summary: Obter metadados das 11 visões e whitelist de colunas/operadores do filtro encadeado
+      responses:
+        "200":
+          description: Definição tipada das 11 visões, colunas filtráveis, operadores e frescor do último ciclo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RadarMetadataResponse"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/btc-alt/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryBtcAltView
+      summary: Consultar visão BTC x ALT com filtros encadeados AND (FR-012)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BtcAltQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão BTC x ALT
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BtcAltPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/performance/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryPerformanceView
+      summary: Consultar visão Performance (6 janelas + Tendência de Curto Prazo) (FR-013)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PerformanceQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Performance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PerformancePageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/trends/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryTrendsView
+      summary: Consultar visão Tendências (3 horizontes + 3 direções de transição) (FR-014, FR-015)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TrendsQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Tendências
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrendsPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/rsi/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryRsiView
+      summary: Consultar visão RSI (8 colunas numéricas + crachás <30 / 30–70 / >70) (FR-016, FR-017)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RsiQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão RSI
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RsiPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/stochastic/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryStochasticView
+      summary: Consultar visão Estocástico Rápido e Lento independentes (FR-018)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StochasticQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Estocástico
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StochasticPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/supertrend/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: querySupertrendView
+      summary: Consultar visão Supertrend (direção e preço exato de virada em 1h/4h/1d/1w) (FR-019)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupertrendQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Supertrend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupertrendPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/attention-volume/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryAttentionVolumeView
+      summary: Consultar visão Volume de Atenção (variação diária >= 2x média de 10 barras) (FR-020)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttentionVolumeQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Volume de Atenção
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttentionVolumePageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/macd/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryMacdView
+      summary: Consultar visão MACD / MACD Signal preservando stablecoins (FR-021)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MacdQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão MACD (incluindo stablecoins USDT, USDC, PYUSD)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MacdPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/bollinger/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryBollingerView
+      summary: Consultar visão Bandas de Bollinger (cruzamento superior e inferior) (FR-022)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BollingerQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Bollinger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BollingerPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/moving-averages/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: queryMovingAveragesView
+      summary: Consultar visão SMA / EMA (seletor SMA/EMA 9 vs 12/26/50/100 + EMA 12x50 multi-timeframe) (FR-023, FR-024)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MovingAveragesQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão SMA / EMA
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MovingAveragesPageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/support-resistance/query:
+    post:
+      tags: [ScreeningViews]
+      operationId: querySupportResistanceView
+      summary: Consultar visão Suportes e Resistências (Pivot Points Clássicos diários S1–S3 e R1–R3) (FR-025)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupportResistanceQueryRequest"
+      responses:
+        "200":
+          description: Página de resultados da visão Suportes e Resistências com precisão decimal adaptativa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupportResistancePageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/assets/{symbol}/inline-chart:
+    get:
+      tags: [InlineChart]
+      operationId: getAssetInlineChart
+      summary: Obter série de gráfico inline (OHLCV, Volume, RSI e overlays como Bollinger) (FR-010, FR-011, FR-022)
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          description: Símbolo canônico da criptomoeda monitorada (ex. BTC, SOL, USDT)
+          schema:
+            type: string
+            pattern: "^[A-Z0-9]{1,20}$"
+        - name: timeframe
+          in: query
+          required: false
+          description: Período gráfico selecionado no modal inline
+          schema:
+            $ref: "#/components/schemas/ChartTimeframe"
+            default: "4h"
+        - name: overlays
+          in: query
+          required: false
+          description: Sobreposições opcionais (ex. BOLLINGER ativada automaticamente pela tela Bollinger)
+          schema:
+            type: array
+            maxItems: 6
+            items:
+              $ref: "#/components/schemas/ChartOverlay"
+        - name: currency
+          in: query
+          required: false
+          description: Moeda de cotação (padrão global do usuário; fallback USD)
+          schema:
+            $ref: "#/components/schemas/CurrencyCode"
+        - name: limit
+          in: query
+          required: false
+          description: Quantidade de candles retornados
+          schema:
+            type: integer
+            minimum: 50
+            maximum: 300
+            default: 150
+      responses:
+        "200":
+          description: Série temporal completa para renderização no Lightweight Charts 5.3
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InlineChartResponse"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/favorites:
+    get:
+      tags: [Favorites]
+      operationId: listCryptoFavorites
+      summary: Listar símbolos cripto favoritados pelo titular atual (unificados com Portfólio 001) (FR-007)
+      responses:
+        "200":
+          description: Lista de símbolos cripto favoritados na base única da instância
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CryptoFavoritesResponse"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v1/radar/favorites/{symbol}:
+    put:
+      tags: [Favorites]
+      operationId: addCryptoFavorite
+      summary: Marcar ativo cripto como favorito (idempotente, sincronizado com 001 Portfólio)
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Z0-9]{1,20}$"
+      responses:
+        "200":
+          description: Favorito confirmado e sincronizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteMutationResponse"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+    delete:
+      tags: [Favorites]
+      operationId: removeCryptoFavorite
+      summary: Desmarcar ativo cripto dos favoritos (idempotente, sincronizado com 001 Portfólio)
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Z0-9]{1,20}$"
+      responses:
+        "200":
+          description: Favorito removido e sincronizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteMutationResponse"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Autenticação OAuth2/OIDC JWT preparada para a Fase 2 (multiusuário). Na Fase 1, a API
+        opera em acesso aberto (`security: []`), mantendo isolamento completo de titularidade via
+        `OwnerContextPort` (`ScopedValue<UUID>`) + PostgreSQL `FORCE ROW LEVEL SECURITY`.
+
+  responses:
+    BadRequest:
+      description: Requisição malformada ou JSON inválido
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    ResourceNotFound:
+      description: Ativo ou recurso não encontrado no universo monitorado
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    ValidationFailed:
+      description: Falha de validação de parâmetros ou violação de whitelist de filtro/ordenação
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    RateLimitExceeded:
+      description: Limite de taxa Bucket4j excedido
+      headers:
+        Retry-After:
+          description: Segundos até a liberação de nova tentativa
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    InternalError:
+      description: Erro interno tratado sem vazamento de detalhes técnicos ou stack trace
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+
+  schemas:
+    DecimalString:
+      type: string
+      format: decimal
+      pattern: '^-?\d+(\.\d+)?$'
+      description: Número decimal exato em notação simples sem ponto flutuante binário ou notação científica (`BigDecimal` + `WRITE_BIGDECIMAL_AS_PLAIN`).
+      examples: ["68450.25", "0.00001234", "-4.5200"]
+
+    NullableDecimalString:
+      type: ["string", "null"]
+      format: decimal
+      pattern: '^-?\d+(\.\d+)?$'
+      description: Decimal exato ou null quando o ativo não possui histórico suficiente (exibido como '—').
+
+    CurrencyCode:
+      type: string
+      enum: [USD, BRL, EUR]
+
+    DataFreshnessStatus:
+      type: string
+      enum: [FRESH, STALE, UNAVAILABLE]
+
+    FilterOperator:
+      type: string
+      enum: [EQ, GT, GTE, LT, LTE, IN]
+
+    TrendLevel:
+      type: string
+      enum: [ALTA_FORTE, ALTA, NEUTRA, BAIXA, BAIXA_FORTE]
+
+    OscillatorZone:
+      type: string
+      enum: [SOBREVENDIDO, NEUTRO, SOBRECOMPRADO]
+
+    SupertrendDirection:
+      type: string
+      enum: [ALTA, BAIXA]
+
+    SignedDirection:
+      type: string
+      enum: [POSITIVO, NEGATIVO]
+
+    RelativePosition:
+      type: string
+      enum: [ACIMA, ABAIXO]
+
+    MovingAverageType:
+      type: string
+      enum: [SMA, EMA]
+
+    ChartTimeframe:
+      type: string
+      enum: ["30m", "1h", "4h", "1d", "1w"]
+
+    ChartOverlay:
+      type: string
+      enum: [BOLLINGER, EMA_9, EMA_12, EMA_26, EMA_50, EMA_100, SMA_9, SMA_12, SMA_26, SMA_50, SMA_100, SUPERTREND, PIVOTS]
+
+    MacroIndicatorKey:
+      type: string
+      enum: [BTC_DAILY_SENTIMENT, BTC_DOMINANCE, USD_TREND, GOLD_TREND]
+
+    EmptyReason:
+      type: ["string", "null"]
+      enum: [NO_MATCHING_ASSETS, NO_FAVORITES_SELECTED, NO_DATA_YET, null]
+
+    ProblemDetail:
+      type: object
+      additionalProperties: true
+      required: [type, title, status, detail, code, timestamp, traceId]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          enum: [VALIDATION_ERROR, RESOURCE_NOT_FOUND, RATE_LIMIT_EXCEEDED, UPSTREAM_UNAVAILABLE, INTERNAL_ERROR]
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+        violations:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+              rejectedValue:
+                type: ["string", "null"]
+                description: Representação sanitizada do valor rejeitado na validação (nunca segredos ou payloads brutos inseguros).
+
+    MacroIndicatorItem:
+      type: object
+      required: [key, label, unit, status, stale]
+      properties:
+        key:
+          $ref: "#/components/schemas/MacroIndicatorKey"
+        label:
+          type: string
+        numericValue:
+          $ref: "#/components/schemas/NullableDecimalString"
+        unit:
+          type: string
+          enum: [INDEX_0_100, PERCENT, INDEX_POINTS, USD_OZ]
+        classification:
+          type: ["string", "null"]
+          description: Classificação legível (ex. Ganância, Alta, Neutra, Baixa Forte) ou null se UNAVAILABLE
+        changePct24h:
+          $ref: "#/components/schemas/NullableDecimalString"
+        status:
+          $ref: "#/components/schemas/DataFreshnessStatus"
+        stale:
+          type: boolean
+        sourceProvider:
+          type: ["string", "null"]
+        sourceAsOf:
+          type: ["string", "null"]
+          format: date-time
+        unavailableMessage:
+          type: ["string", "null"]
+
+    MacroHeaderResponse:
+      type: object
+      required: [indicators, refreshCadenceMinutes, asOf, nonAdvisoryNotice]
+      properties:
+        indicators:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/MacroIndicatorItem"
+        refreshCadenceMinutes:
+          type: integer
+          const: 15
+        asOf:
+          type: string
+          format: date-time
+        nonAdvisoryNotice:
+          type: string
+
+    RadarMetadataResponse:
+      type: object
+      required: [universeSize, indicatorCadenceMinutes, macroCadenceMinutes, latestCycleAsOf, dataStatus, nonAdvisoryNotice, views]
+      properties:
+        universeSize:
+          type: integer
+          examples: [250]
+        indicatorCadenceMinutes:
+          type: integer
+          const: 5
+        macroCadenceMinutes:
+          type: integer
+          const: 15
+        latestCycleAsOf:
+          type: ["string", "null"]
+          format: date-time
+        dataStatus:
+          $ref: "#/components/schemas/DataFreshnessStatus"
+        nonAdvisoryNotice:
+          type: string
+        views:
+          type: array
+          minItems: 11
+          maxItems: 11
+          items:
+            type: object
+            required: [viewKey, label, endpoint, defaultOverlays, filterableColumns]
+            properties:
+              viewKey:
+                type: string
+              label:
+                type: string
+              endpoint:
+                type: string
+              defaultOverlays:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ChartOverlay"
+              filterableColumns:
+                type: array
+                items:
+                  type: object
+                  required: [field, label, valueType, allowedOperators]
+                  properties:
+                    field:
+                      type: string
+                    label:
+                      type: string
+                    valueType:
+                      type: string
+                      enum: [NUMERIC, ENUM, BOOLEAN]
+                    allowedOperators:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/FilterOperator"
+                    allowedValues:
+                      type: array
+                      items:
+                        type: string
+
+    BaseFilterCondition:
+      type: object
+      required: [field, operator, value]
+      properties:
+        field:
+          type: string
+          description: Validado estritamente contra o enum whitelist da visão alvo
+        operator:
+          $ref: "#/components/schemas/FilterOperator"
+        value:
+          oneOf:
+            - $ref: "#/components/schemas/DecimalString"
+            - type: string
+              maxLength: 64
+            - type: boolean
+            - type: array
+              minItems: 1
+              maxItems: 20
+              items:
+                type: string
+                maxLength: 64
+
+    BaseRadarQueryRequest:
+      type: object
+      properties:
+        conditions:
+          type: array
+          maxItems: 20
+          default: []
+          description: Lista ordenada de regras combinadas exclusivamente em lógica E (AND)
+          items:
+            $ref: "#/components/schemas/BaseFilterCondition"
+        favoritesOnly:
+          type: boolean
+          default: false
+        search:
+          type: ["string", "null"]
+          maxLength: 40
+          pattern: "^[\\p{L}\\p{N}\\s._-]*$"
+          description: Busca opcional por ticker ou nome
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        sort:
+          type: string
+          pattern: '^[a-zA-Z0-9_]+,(asc|desc)$'
+          default: "rank,asc"
+          description: Critério de ordenação no formato `<campo>,<asc|desc>` validado contra a whitelist estrita da visão (anti-SQLi; valores `null`/`—` sempre posicionados ao final via `NULLS LAST`).
+        page:
+          type: integer
+          minimum: 0
+          default: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 250
+          default: 50
+
+    BaseRadarAssetRow:
+      type: object
+      required: [symbol, name, rank, isStablecoin, isFavorite, currentPrice, priceDecimalPlaces, dataStatus]
+      properties:
+        symbol:
+          type: string
+        name:
+          type: string
+        rank:
+          type: integer
+          minimum: 1
+        isStablecoin:
+          type: boolean
+        isFavorite:
+          type: boolean
+        currentPrice:
+          $ref: "#/components/schemas/DecimalString"
+        priceDecimalPlaces:
+          type: integer
+          minimum: 2
+          maximum: 8
+        dataStatus:
+          $ref: "#/components/schemas/DataFreshnessStatus"
+
+    BaseRadarPageEnvelope:
+      type: object
+      required: [page, size, totalElements, totalPages, asOf, stale, dataStatus, currency, favoritesOnly, activeConditionsCount, contradictoryFiltersDetected, nonAdvisoryNotice]
+      properties:
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+        totalPages:
+          type: integer
+        asOf:
+          type: ["string", "null"]
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: "#/components/schemas/DataFreshnessStatus"
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        favoritesOnly:
+          type: boolean
+        activeConditionsCount:
+          type: integer
+        contradictoryFiltersDetected:
+          type: boolean
+          description: True quando o conjunto AND possui intervalos mutuamente excludentes (retorna 200 com items=[]).
+        emptyReason:
+          $ref: "#/components/schemas/EmptyReason"
+        nonAdvisoryNotice:
+          type: string
+
+    # 1. BTC x ALT
+    BtcAltQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - btcRel1h,asc
+                - btcRel1h,desc
+                - btcRel1d,asc
+                - btcRel1d,desc
+                - btcRel7d,asc
+                - btcRel7d,desc
+                - btcRel30d,asc
+                - btcRel30d,desc
+                - btcRel120d,asc
+                - btcRel120d,desc
+              default: rank,asc
+
+    BtcAltRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            btcRel1h:
+              $ref: "#/components/schemas/NullableDecimalString"
+            btcRel1d:
+              $ref: "#/components/schemas/NullableDecimalString"
+            btcRel7d:
+              $ref: "#/components/schemas/NullableDecimalString"
+            btcRel30d:
+              $ref: "#/components/schemas/NullableDecimalString"
+            btcRel120d:
+              $ref: "#/components/schemas/NullableDecimalString"
+
+    BtcAltPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/BtcAltRow"
+
+    # 2. Performance
+    PerformanceQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - perf1d,asc
+                - perf1d,desc
+                - perf1w,asc
+                - perf1w,desc
+                - perf1m,asc
+                - perf1m,desc
+                - perf3m,asc
+                - perf3m,desc
+                - perf6m,asc
+                - perf6m,desc
+                - perf1y,asc
+                - perf1y,desc
+                - trendShortTerm,asc
+                - trendShortTerm,desc
+              default: rank,asc
+
+    PerformanceRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            perf1d:
+              $ref: "#/components/schemas/NullableDecimalString"
+            perf1w:
+              $ref: "#/components/schemas/NullableDecimalString"
+            perf1m:
+              $ref: "#/components/schemas/NullableDecimalString"
+            perf3m:
+              $ref: "#/components/schemas/NullableDecimalString"
+            perf6m:
+              $ref: "#/components/schemas/NullableDecimalString"
+            perf1y:
+              $ref: "#/components/schemas/NullableDecimalString"
+            trendShortTerm:
+              oneOf:
+                - $ref: "#/components/schemas/TrendLevel"
+                - type: "null"
+
+    PerformancePageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/PerformanceRow"
+
+    # 3. Tendências
+    TrendsQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - trendShortTerm,asc
+                - trendShortTerm,desc
+                - trendShortTransition,asc
+                - trendShortTransition,desc
+                - trendMediumTerm,asc
+                - trendMediumTerm,desc
+                - trendMediumTransition,asc
+                - trendMediumTransition,desc
+                - trendLongTerm,asc
+                - trendLongTerm,desc
+                - trendLongTransition,asc
+                - trendLongTransition,desc
+              default: rank,asc
+
+    TrendsRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            trendShortTerm:
+              oneOf:
+                - $ref: "#/components/schemas/TrendLevel"
+                - type: "null"
+            trendShortTransition:
+              type: ["string", "null"]
+              description: Código canônico de transição (ex. ALTA_TO_ALTA_FORTE ou STABLE_ALTA)
+            trendShortTransitionLabel:
+              type: ["string", "null"]
+              description: Rótulo legível PT-BR (ex. "Alta → Alta Forte")
+            trendMediumTerm:
+              oneOf:
+                - $ref: "#/components/schemas/TrendLevel"
+                - type: "null"
+            trendMediumTransition:
+              type: ["string", "null"]
+            trendMediumTransitionLabel:
+              type: ["string", "null"]
+            trendLongTerm:
+              oneOf:
+                - $ref: "#/components/schemas/TrendLevel"
+                - type: "null"
+            trendLongTransition:
+              type: ["string", "null"]
+            trendLongTransitionLabel:
+              type: ["string", "null"]
+
+    TrendsPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/TrendsRow"
+
+    # 4. RSI
+    RsiQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - rsi1h,asc
+                - rsi1h,desc
+                - rsiMa1h,asc
+                - rsiMa1h,desc
+                - rsi4h,asc
+                - rsi4h,desc
+                - rsiMa4h,asc
+                - rsiMa4h,desc
+                - rsi1d,asc
+                - rsi1d,desc
+                - rsiMa1d,asc
+                - rsiMa1d,desc
+                - rsi1w,asc
+                - rsi1w,desc
+                - rsiMa1w,asc
+                - rsiMa1w,desc
+              default: rank,asc
+
+    RsiRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            rsi1h:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi1hZone:
+              oneOf:
+                - $ref: "#/components/schemas/OscillatorZone"
+                - type: "null"
+            rsiMa1h:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi4h:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi4hZone:
+              oneOf:
+                - $ref: "#/components/schemas/OscillatorZone"
+                - type: "null"
+            rsiMa4h:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi1d:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi1dZone:
+              oneOf:
+                - $ref: "#/components/schemas/OscillatorZone"
+                - type: "null"
+            rsiMa1d:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi1w:
+              $ref: "#/components/schemas/NullableDecimalString"
+            rsi1wZone:
+              oneOf:
+                - $ref: "#/components/schemas/OscillatorZone"
+                - type: "null"
+            rsiMa1w:
+              $ref: "#/components/schemas/NullableDecimalString"
+
+    RsiPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/RsiRow"
+
+    # 5. Estocástico
+    StochasticQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - stochFastValue,asc
+                - stochFastValue,desc
+                - stochFastStatus,asc
+                - stochFastStatus,desc
+                - stochSlowValue,asc
+                - stochSlowValue,desc
+                - stochSlowStatus,asc
+                - stochSlowStatus,desc
+              default: rank,asc
+
+    StochasticRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            stochFastValue:
+              $ref: "#/components/schemas/NullableDecimalString"
+            stochFastStatus:
+              oneOf:
+                - $ref: "#/components/schemas/OscillatorZone"
+                - type: "null"
+            stochSlowValue:
+              $ref: "#/components/schemas/NullableDecimalString"
+            stochSlowStatus:
+              oneOf:
+                - $ref: "#/components/schemas/OscillatorZone"
+                - type: "null"
+
+    StochasticPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/StochasticRow"
+
+    # 6. Supertrend
+    SupertrendQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - supertrend1hDir,asc
+                - supertrend1hDir,desc
+                - supertrend1hFlipPrice,asc
+                - supertrend1hFlipPrice,desc
+                - supertrend4hDir,asc
+                - supertrend4hDir,desc
+                - supertrend4hFlipPrice,asc
+                - supertrend4hFlipPrice,desc
+                - supertrend1dDir,asc
+                - supertrend1dDir,desc
+                - supertrend1dFlipPrice,asc
+                - supertrend1dFlipPrice,desc
+                - supertrend1wDir,asc
+                - supertrend1wDir,desc
+                - supertrend1wFlipPrice,asc
+                - supertrend1wFlipPrice,desc
+              default: rank,asc
+
+    SupertrendRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            supertrend1hDir:
+              oneOf:
+                - $ref: "#/components/schemas/SupertrendDirection"
+                - type: "null"
+            supertrend1hFlipPrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+            supertrend4hDir:
+              oneOf:
+                - $ref: "#/components/schemas/SupertrendDirection"
+                - type: "null"
+            supertrend4hFlipPrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+            supertrend1dDir:
+              oneOf:
+                - $ref: "#/components/schemas/SupertrendDirection"
+                - type: "null"
+            supertrend1dFlipPrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+            supertrend1wDir:
+              oneOf:
+                - $ref: "#/components/schemas/SupertrendDirection"
+                - type: "null"
+            supertrend1wFlipPrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+
+    SupertrendPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/SupertrendRow"
+
+    # 7. Volume de Atenção
+    AttentionVolumeQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            onlyTriggered:
+              type: boolean
+              default: true
+              description: Por padrão exibe ativos com variação diária absoluta >= 2x média das últimas 10 barras
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - dailySignedChangePct,asc
+                - dailySignedChangePct,desc
+                - avg10dAbsChangePct,asc
+                - avg10dAbsChangePct,desc
+                - attentionVolumeRatio,asc
+                - attentionVolumeRatio,desc
+                - attentionVolumeDirection,asc
+                - attentionVolumeDirection,desc
+              default: attentionVolumeRatio,desc
+
+    AttentionVolumeRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          required: [attentionVolumeTriggered]
+          properties:
+            dailySignedChangePct:
+              $ref: "#/components/schemas/NullableDecimalString"
+            dailyAbsChangePct:
+              $ref: "#/components/schemas/NullableDecimalString"
+            avg10dAbsChangePct:
+              $ref: "#/components/schemas/NullableDecimalString"
+            attentionVolumeRatio:
+              $ref: "#/components/schemas/NullableDecimalString"
+            attentionVolumeTriggered:
+              type: boolean
+            attentionVolumeDirection:
+              oneOf:
+                - $ref: "#/components/schemas/SignedDirection"
+                - type: "null"
+
+    AttentionVolumePageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/AttentionVolumeRow"
+
+    # 8. MACD / MACD Signal
+    MacdQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - macdStatus,asc
+                - macdStatus,desc
+                - macdLine,asc
+                - macdLine,desc
+                - macdSignalLine,asc
+                - macdSignalLine,desc
+                - macdHistogram,asc
+                - macdHistogram,desc
+              default: rank,asc
+
+    MacdRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            macdStatus:
+              oneOf:
+                - $ref: "#/components/schemas/SignedDirection"
+                - type: "null"
+            macdLine:
+              $ref: "#/components/schemas/NullableDecimalString"
+            macdSignalLine:
+              $ref: "#/components/schemas/NullableDecimalString"
+            macdHistogram:
+              $ref: "#/components/schemas/NullableDecimalString"
+
+    MacdPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/MacdRow"
+
+    # 9. Bollinger
+    BollingerQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - bbUpperPosition,asc
+                - bbUpperPosition,desc
+                - bbLowerPosition,asc
+                - bbLowerPosition,desc
+              default: rank,asc
+
+    BollingerRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            bbUpperPosition:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            bbLowerPosition:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            bbUpperPrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+            bbMiddlePrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+            bbLowerPrice:
+              $ref: "#/components/schemas/NullableDecimalString"
+
+    BollingerPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/BollingerRow"
+
+    # 10. SMA / EMA
+    MovingAveragesQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            maType:
+              $ref: "#/components/schemas/MovingAverageType"
+              default: EMA
+              description: Alterna a matriz 9 vs 12/26/50/100 entre SMA e EMA (FR-023)
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - ma9Vs12,asc
+                - ma9Vs12,desc
+                - ma9Vs26,asc
+                - ma9Vs26,desc
+                - ma9Vs50,asc
+                - ma9Vs50,desc
+                - ma9Vs100,asc
+                - ma9Vs100,desc
+                - ema12Vs50_1h,asc
+                - ema12Vs50_1h,desc
+                - ema12Vs50_4h,asc
+                - ema12Vs50_4h,desc
+                - ema12Vs50_1d,asc
+                - ema12Vs50_1d,desc
+              default: rank,asc
+
+    MovingAveragesRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          required: [maType]
+          properties:
+            maType:
+              $ref: "#/components/schemas/MovingAverageType"
+            ma9Vs12:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            ma9Vs26:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            ma9Vs50:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            ma9Vs100:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            ema12Vs50_1h:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            ema12Vs50_4h:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+            ema12Vs50_1d:
+              oneOf:
+                - $ref: "#/components/schemas/RelativePosition"
+                - type: "null"
+
+    MovingAveragesPageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [maType, items]
+          properties:
+            maType:
+              $ref: "#/components/schemas/MovingAverageType"
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/MovingAveragesRow"
+
+    # 11. Suportes e Resistências (Classic Daily Pivot Points)
+    SupportResistanceQueryRequest:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarQueryRequest"
+        - type: object
+          properties:
+            sort:
+              type: string
+              enum:
+                - rank,asc
+                - rank,desc
+                - symbol,asc
+                - symbol,desc
+                - currentPrice,asc
+                - currentPrice,desc
+                - pivotPoint,asc
+                - pivotPoint,desc
+                - support1,asc
+                - support1,desc
+                - support2,asc
+                - support2,desc
+                - support3,asc
+                - support3,desc
+                - resistance1,asc
+                - resistance1,desc
+                - resistance2,asc
+                - resistance2,desc
+                - resistance3,asc
+                - resistance3,desc
+              default: rank,asc
+
+    SupportResistanceRow:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarAssetRow"
+        - type: object
+          properties:
+            pivotPoint:
+              $ref: "#/components/schemas/NullableDecimalString"
+            support1:
+              $ref: "#/components/schemas/NullableDecimalString"
+            support2:
+              $ref: "#/components/schemas/NullableDecimalString"
+            support3:
+              $ref: "#/components/schemas/NullableDecimalString"
+            resistance1:
+              $ref: "#/components/schemas/NullableDecimalString"
+            resistance2:
+              $ref: "#/components/schemas/NullableDecimalString"
+            resistance3:
+              $ref: "#/components/schemas/NullableDecimalString"
+
+    SupportResistancePageResponse:
+      allOf:
+        - $ref: "#/components/schemas/BaseRadarPageEnvelope"
+        - type: object
+          required: [method, items]
+          properties:
+            method:
+              type: string
+              const: CLASSIC_DAILY_PIVOT_POINTS
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/SupportResistanceRow"
+
+    # Inline Chart
+    InlineChartCandle:
+      type: object
+      required: [openTime, open, high, low, close, volume]
+      properties:
+        openTime:
+          type: string
+          format: date-time
+        open:
+          $ref: "#/components/schemas/DecimalString"
+        high:
+          $ref: "#/components/schemas/DecimalString"
+        low:
+          $ref: "#/components/schemas/DecimalString"
+        close:
+          $ref: "#/components/schemas/DecimalString"
+        volume:
+          $ref: "#/components/schemas/DecimalString"
+
+    InlineChartRsiPoint:
+      type: object
+      required: [time]
+      properties:
+        time:
+          type: string
+          format: date-time
+        rsi:
+          $ref: "#/components/schemas/NullableDecimalString"
+        rsiMa:
+          $ref: "#/components/schemas/NullableDecimalString"
+
+    InlineChartBollingerPoint:
+      type: object
+      required: [time]
+      properties:
+        time:
+          type: string
+          format: date-time
+        upper:
+          $ref: "#/components/schemas/NullableDecimalString"
+        middle:
+          $ref: "#/components/schemas/NullableDecimalString"
+        lower:
+          $ref: "#/components/schemas/NullableDecimalString"
+
+    InlineChartResponse:
+      type: object
+      required: [symbol, name, rank, timeframe, currency, priceDecimalPlaces, candles, rsiSeries, activeOverlays, asOf, stale, dataStatus, nonAdvisoryNotice]
+      properties:
+        symbol:
+          type: string
+        name:
+          type: string
+        rank:
+          type: integer
+        timeframe:
+          $ref: "#/components/schemas/ChartTimeframe"
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        priceDecimalPlaces:
+          type: integer
+          minimum: 2
+          maximum: 8
+        candles:
+          type: array
+          items:
+            $ref: "#/components/schemas/InlineChartCandle"
+        rsiSeries:
+          type: array
+          items:
+            $ref: "#/components/schemas/InlineChartRsiPoint"
+        activeOverlays:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChartOverlay"
+        bollingerOverlay:
+          type: array
+          description: Presente quando overlays inclui BOLLINGER
+          items:
+            $ref: "#/components/schemas/InlineChartBollingerPoint"
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: "#/components/schemas/DataFreshnessStatus"
+        nonAdvisoryNotice:
+          type: string
+
+    # Favorites
+    CryptoFavoritesResponse:
+      type: object
+      required: [symbols, total]
+      properties:
+        symbols:
+          type: array
+          items:
+            type: string
+        total:
+          type: integer
+
+    FavoriteMutationResponse:
+      type: object
+      required: [symbol, favorited, totalFavorites]
+      properties:
+        symbol:
+          type: string
+        favorited:
+          type: boolean
+        totalFavorites:
+          type: integer

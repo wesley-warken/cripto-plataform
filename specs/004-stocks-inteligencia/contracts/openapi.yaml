@@ -1,0 +1,1611 @@
+openapi: 3.1.0
+info:
+  title: Crypto & Stocks Platform — Stocks Intelligence API (004)
+  version: 1.0.0
+  summary: Contrato REST OpenAPI 3.1 do módulo de Inteligência de Ações Americanas (13 subvisões).
+  description: |
+    API pública REST do módulo `com.cryptostocks.stocks` sob `/api/v1/stocks/**`.
+    - Cobertura operacional principal: Top 200 ações americanas (cadência 15 min em pregão) + busca sob demanda de tickers válidos no Detalhe da Ação.
+    - Valores financeiros e percentuais são serializados como strings decimais exatas (`BigDecimal` sem notação científica; zero `double`/`float`).
+    - Valores não aplicáveis (`P/L` em prejuízo, `ROE` negativo, campos pendentes antes de divulgação) são retornados como `null` e exibidos como `—` / `N/A` no cliente.
+    - Postura estritamente informacional e não-consultiva (Princípio VI).
+    - Todos os erros seguem RFC 9457 (`application/problem+json`) sem exposição de detalhes internos.
+servers:
+  - url: http://localhost:8080
+    description: Instância local de desenvolvimento (Spring Boot 4.1.3)
+
+# Fase 1: acesso aberto via owner_id padrão + PostgreSQL FORCE ROW LEVEL SECURITY.
+# Fase 2: autenticação JWT/OAuth2 via components.securitySchemes.bearerAuth sem quebra de contrato.
+security: []
+
+tags:
+  - name: Overview
+    description: Panorama de mercado EUA, índices macro, destaques, panorama setorial e 7 blocos resumo.
+  - name: Market
+    description: Triagem e tabela completa do universo Top 200 ações americanas.
+  - name: TickerDetail
+    description: Detalhe completo da ação (Top 200 + consulta sob demanda) e busca rápida.
+  - name: Compare
+    description: Comparação paralela de 1 a no máximo 3 ações americanas distintas.
+  - name: Events
+    description: Balanços trimestrais, notícias corporativas e calendário econômico dos EUA.
+  - name: Institutional
+    description: Insiders (Form 4), Fundos Institucionais (Form 13F), ETFs e Dividendos.
+  - name: Intelligence
+    description: Cartões de Aceleração (0–100) e Relatórios Diários Automatizados (Pré-Mercado e Fechamento).
+  - name: Status
+    description: Telemetria de frescor e degradação graciosa isolada por subvisão.
+
+paths:
+  /api/v1/stocks/overview:
+    get:
+      tags: [Overview]
+      operationId: getStocksOverview
+      summary: Panorama consolidado do módulo Stocks (Overview)
+      description: Retorna faixa macro (`Ibovespa`, `S&P 500`, `Nasdaq`, `Dólar`), 3 cartões de destaques (`Maiores Altas`, `Maiores Baixas`, `Maior Volume`), `Panorama Setorial` no período escolhido e os 7 blocos resumo clicáveis com frescor isolado por bloco.
+      parameters:
+        - name: sectorPeriod
+          in: query
+          description: Horizonte do mapa de calor do Panorama Setorial.
+          schema:
+            $ref: '#/components/schemas/SectorPeriod'
+            default: DAY
+      responses:
+        '200':
+          description: Panorama consolidado retornado com sucesso (incluindo status isolado de cada bloco).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OverviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/overview/highlights/{category}:
+    get:
+      tags: [Overview]
+      operationId: getExpandedHighlights
+      summary: Visualização expandida de Maiores Altas, Maiores Baixas ou Maior Volume
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/HighlightCategory'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista expandida da categoria solicitada preservando liquidez e direção do preço.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HighlightsExpandedResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/overview/sectors/{sector}:
+    get:
+      tags: [Overview]
+      operationId: getSectorConstituents
+      summary: Detalhamento das ações constituintes de um setor no Panorama Setorial
+      parameters:
+        - name: sector
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/SectorCode'
+        - name: period
+          in: query
+          schema:
+            $ref: '#/components/schemas/SectorPeriod'
+            default: DAY
+      responses:
+        '200':
+          description: Lista completa das ações monitoradas no setor e respectivos desempenhos no período.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SectorDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/market:
+    get:
+      tags: [Market]
+      operationId: queryMarketScreener
+      summary: Tabela completa de triagem das Top 200 ações americanas (Mercado)
+      description: Suporta busca por ticker/nome, filtros combináveis (AND) e ordenação estritamente validada por allowlist com `NULLS LAST` para indicadores `N/A`/`—`.
+      parameters:
+        - name: search
+          in: query
+          description: Termo livre para ticker ou nome da empresa (sanitizado).
+          schema:
+            type: string
+            maxLength: 80
+        - name: sector
+          in: query
+          schema:
+            $ref: '#/components/schemas/SectorCode'
+        - name: peMin
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: peMax
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: roeMin
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: roeMax
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: rsiMin
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: rsiMax
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: dailyChangeMin
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: dailyChangeMax
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: distanceFromHighMin
+          in: query
+          description: Distância mínima da máxima de 52 semanas (ex. -30.00).
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: distanceFromHighMax
+          in: query
+          description: Distância máxima da máxima de 52 semanas (ex. 0.00).
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: daysToEarningsMax
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 365 }
+        - name: sort
+          in: query
+          description: Ordenação no formato `<campo>,<direção>` (`asc|desc`), validada estritamente via allowlist (anti-SQLi) com `NULLS LAST` para indicadores `N/A`/`—`.
+          schema:
+            type: string
+            default: marketCapUsd,desc
+            pattern: '^(ticker|companyName|sector|priceUsd|dailyChangePct|marketCapUsd|change12mPct|peRatio|roePct|oscillation1yPct|rsi14|distanceFromHighPct|daysToNextEarnings),(asc|desc)$'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Listagem filtrada e ordenada de ações americanas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketPageResponse'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/tickers/search:
+    get:
+      tags: [TickerDetail]
+      operationId: searchTickers
+      summary: Seletor rápido de empresas americanas (Top 200 + busca sob demanda)
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 60
+        - name: includeOnDemand
+          in: query
+          description: Quando `true`, consulta provedor externo gratuito caso o ticker não conste no Top 200 (sujeito a Bucket4j 3 req/min, 15 req/h).
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+            default: 10
+      responses:
+        '200':
+          description: Resultados de busca por ticker ou nome da companhia.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TickerSearchResponse'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/tickers/{ticker}:
+    get:
+      tags: [TickerDetail]
+      operationId: getTickerDetail
+      summary: Detalhe completo de uma ação americana (Detalhe da Ação)
+      description: |
+        Retorna cotações, indicadores técnicos/fundamentalistas, série histórica de preço (`1M`/`6M`/`1Y`/`5Y`), 3 blocos qualitativos em PT-BR (`Informações a Favor`, `Pontos de Atenção`, `Informações de Risco`), histórico e próximo `Balanço` com reação real de preço, transações de `Insiders`, `Notícias` filtradas e `Panorama de 5 Anos`.
+        Tickers fora do Top 200 acionam lookup sob demanda protegido por Bucket4j (3 req/min, 15 req/h) e cacheado por 15 min.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9.\-]{1,12}$'
+        - name: chartRange
+          in: query
+          schema:
+            $ref: '#/components/schemas/ChartRange'
+            default: FIVE_YEARS
+      responses:
+        '200':
+          description: Dossiê analítico completo da ação americana.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TickerDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailableProblem'
+
+  /api/v1/stocks/compare:
+    get:
+      tags: [Compare]
+      operationId: compareStocks
+      summary: Comparação lado a lado de 1 a no máximo 3 ações americanas (Comparar)
+      description: Retorna séries de preço normalizadas em retorno percentual acumulado (`0,00%` no início da janela comum) e tabela comparativa de indicadores técnicos e fundamentalistas. Rejeita >3 tickers ou duplicatas com RFC 9457 HTTP 422.
+      parameters:
+        - name: tickers
+          in: query
+          required: true
+          description: Lista de 1 a 3 tickers distintos (ex. `tickers=AAPL&tickers=MSFT&tickers=GOOGL` ou separados por vírgula).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 3
+            items:
+              type: string
+              pattern: '^[A-Za-z0-9.\-]{1,12}$'
+        - name: range
+          in: query
+          schema:
+            $ref: '#/components/schemas/ChartRange'
+            default: ONE_YEAR
+      responses:
+        '200':
+          description: Comparação paralela normalizada das ações solicitadas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompareStocksResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/earnings:
+    get:
+      tags: [Events]
+      operationId: getEarningsCalendar
+      summary: Monitoramento de divulgações de balanços trimestrais (Balanço)
+      parameters:
+        - name: horizon
+          in: query
+          schema:
+            $ref: '#/components/schemas/EarningsHorizon'
+            default: TODAY
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [ALL, SCHEDULED, REPORTED]
+            default: ALL
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista de divulgações de balanços no horizonte escolhido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EarningsPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/news:
+    get:
+      tags: [Events]
+      operationId: getStocksNews
+      summary: Feed cronológico de notícias corporativas de ações americanas (Notícias — Finnhub /company-news + SEC EDGAR 8-K)
+      parameters:
+        - name: q
+          in: query
+          description: Filtro por nome da empresa, ticker ou termo no título.
+          schema:
+            type: string
+            maxLength: 80
+        - name: ticker
+          in: query
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9.\-]{1,12}$'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Feed cronológico decrescente de notícias sanitizadas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/insiders:
+    get:
+      tags: [Institutional]
+      operationId: getInsiderTrades
+      summary: Movimentações consolidadas de executivos, diretores e conselheiros (Insiders)
+      parameters:
+        - name: q
+          in: query
+          description: Busca por nome da empresa, ticker ou nome do executivo.
+          schema:
+            type: string
+            maxLength: 80
+        - name: ticker
+          in: query
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9.\-]{1,12}$'
+        - name: transactionType
+          in: query
+          schema:
+            type: string
+            enum: [ALL, BUY, SELL]
+            default: ALL
+        - name: dateFrom
+          in: query
+          schema: { type: string, format: date }
+        - name: dateTo
+          in: query
+          schema: { type: string, format: date }
+        - name: sort
+          in: query
+          description: Ordenação no formato `<campo>,<direção>` (`asc|desc`), validada estritamente via allowlist (anti-SQLi).
+          schema:
+            type: string
+            default: transactionDate,desc
+            pattern: '^(transactionDate|totalValueUsd|sharesQuantity),(asc|desc)$'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista paginada de transações de insiders (SEC Form 4 / Finnhub).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InsidersPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/funds:
+    get:
+      tags: [Institutional]
+      operationId: listInstitutionalFunds
+      summary: Grandes gestores e fundos institucionais (Fundos — Formulário 13F)
+      description: Retorna sempre a data-base do trimestre declarado e o aviso permanente de defasagem trimestral do Formulário 13F.
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista de gestores institucionais 13F monitorados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FundsPageResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/funds/{id}/holdings:
+    get:
+      tags: [Institutional]
+      operationId: getFundHoldings
+      summary: Detalhamento da carteira institucional de um gestor (posições e pesos %)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: changeType
+          in: query
+          schema:
+            type: string
+            enum: [ALL, NEW, INCREASED, REDUCED, UNCHANGED, EXITED]
+            default: ALL
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Carteira detalhada com peso percentual (%) por ação e aviso permanente de defasagem 13F.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FundHoldingsResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/etfs:
+    get:
+      tags: [Institutional]
+      operationId: listEtfs
+      summary: Lista de ETFs de índices amplos e temáticos/setoriais (ETFs)
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [ALL, BROAD_INDEX, THEMATIC, SECTOR]
+            default: ALL
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista de ETFs americanos monitorados.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EtfsPageResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/etfs/{ticker}/constituents:
+    get:
+      tags: [Institutional]
+      operationId: getEtfConstituents
+      summary: Lista de ações constituintes e pesos percentuais de um ETF
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9.\-]{1,12}$'
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Métricas do ETF e lista paginada de constituintes com peso percentual.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EtfConstituentsResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/dividends:
+    get:
+      tags: [Institutional]
+      operationId: getDividends
+      summary: Panorama de distribuições de dividendos de ações americanas (Dividendos)
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - name: minYield
+          in: query
+          schema: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        - name: dateFrom
+          in: query
+          schema: { type: string, format: date }
+        - name: dateTo
+          in: query
+          schema: { type: string, format: date }
+        - name: sort
+          in: query
+          description: Ordenação no formato `<campo>,<direção>` (`asc|desc`), validada estritamente via allowlist (anti-SQLi).
+          schema:
+            type: string
+            default: annualizedYieldPct,desc
+            pattern: '^(annualizedYieldPct|amountPerShareUsd|exDividendDate|paymentDate),(asc|desc)$'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista ordenada e filtrada de dividendos em USD.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DividendsPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/economic-calendar:
+    get:
+      tags: [Events]
+      operationId: getUsEconomicCalendar
+      summary: Agenda de eventos macroeconômicos dos EUA com indicador de 3 pontos (Calendário Econômico)
+      parameters:
+        - name: date
+          in: query
+          description: Data específica (`YYYY-MM-DD`). Se omitida junto a `dateFrom`/`dateTo`, retorna a agenda do dia corrente em BRT.
+          schema: { type: string, format: date }
+        - name: dateFrom
+          in: query
+          schema: { type: string, format: date }
+        - name: dateTo
+          in: query
+          schema: { type: string, format: date }
+        - name: importance
+          in: query
+          description: Filtro multi-valor por nível de importância (1, 2 ou 3 pontos).
+          schema:
+            type: array
+            items:
+              type: integer
+              minimum: 1
+              maximum: 3
+      responses:
+        '200':
+          description: Eventos macroeconômicos dos EUA com fuso explícito e status `SCHEDULED`/`RELEASED`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EconomicCalendarResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/acceleration:
+    get:
+      tags: [Intelligence]
+      operationId: getAccelerationCards
+      summary: Cartões de ações em destaque com pontuação determinística 0–100 e leitura PT-BR (Aceleração)
+      parameters:
+        - name: stage
+          in: query
+          schema:
+            type: string
+            enum: [ALL, EARLY_GREEN, HEATED_YELLOW, BREAKOUT_ADVANCED]
+            default: ALL
+        - name: minScore
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100
+        - name: sector
+          in: query
+          schema:
+            $ref: '#/components/schemas/SectorCode'
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 80
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Cartões de Aceleração com selo de estágio por cor, explicação PT-BR e aviso não consultivo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccelerationPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/reports:
+    get:
+      tags: [Intelligence]
+      operationId: listDailyReports
+      summary: Relatórios Diários Automatizados (Pré-Mercado e Fechamento) e arquivo histórico
+      description: |
+        Publica 2 edições diárias exclusivamente em dias úteis com pregão regular nos EUA (segunda a sexta exceto feriados NYSE/Nasdaq).
+        Em fins de semana e feriados, não gera relatórios vazios e informa a última edição válida + próxima data prevista de publicação.
+      parameters:
+        - name: editionType
+          in: query
+          schema:
+            type: string
+            enum: [ALL, PRE_MARKET, MARKET_CLOSE]
+            default: ALL
+        - name: dateFrom
+          in: query
+          schema: { type: string, format: date }
+        - name: dateTo
+          in: query
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Arquivo histórico e edição mais recente dos relatórios diários EUA.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportsPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/reports/{id}:
+    get:
+      tags: [Intelligence]
+      operationId: getDailyReportById
+      summary: Leitura integral de uma edição arquivada de Relatório Diário
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Conteúdo completo do relatório selecionado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DailyReportDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/stocks/status:
+    get:
+      tags: [Status]
+      operationId: getStocksSubviewsStatus
+      summary: Estado de frescor e degradação graciosa isolada de todas as 13 subvisões
+      responses:
+        '200':
+          description: Mapa de frescor (`FRESH`, `STALE`, `DEGRADED`) e última leitura válida por subvisão.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubviewsStatusResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Prontidão Fase 2 (OAuth2 / OIDC JWT). Na Fase 1 o acesso permanece aberto via
+        `owner_id` padrão da instância + PostgreSQL `FORCE ROW LEVEL SECURITY`
+        (`security: []` no nível raiz); na Fase 2 o token Bearer JWT será exigido sem
+        alteração dos contratos REST nem do domínio.
+
+  parameters:
+    PageParam:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    SizeParam:
+      name: size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+
+  responses:
+    BadRequestProblem:
+      description: Requisição malformada ou parâmetro inválido.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFoundProblem:
+      description: Recurso (ticker, fundo, ETF ou relatório) não encontrado.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ValidationProblem:
+      description: Regra de validação ou invariante de negócio violada (ex. >3 ações em Comparar ou duplicata).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RateLimitProblem:
+      description: Limite de taxa Bucket4j excedido (especialmente buscas sob demanda).
+      headers:
+        Retry-After:
+          description: Segundos sugeridos antes de nova tentativa.
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    UpstreamUnavailableProblem:
+      description: Fonte pública temporariamente indisponível sem snapshot prévio em cache (ocorre apenas em cold lookup inédito).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+
+  schemas:
+    SectorPeriod:
+      type: string
+      enum: [DAY, WEEK, MONTH, YEAR]
+    HighlightCategory:
+      type: string
+      enum: [GAINERS, LOSERS, MOST_ACTIVE]
+    SectorCode:
+      type: string
+      enum:
+        - INFORMATION_TECHNOLOGY
+        - HEALTH_CARE
+        - FINANCIALS
+        - CONSUMER_DISCRETIONARY
+        - COMMUNICATION_SERVICES
+        - INDUSTRIALS
+        - CONSUMER_STAPLES
+        - ENERGY
+        - UTILITIES
+        - REAL_ESTATE
+        - MATERIALS
+        - LIFE_SCIENCES
+    ChartRange:
+      type: string
+      enum: [ONE_MONTH, SIX_MONTHS, ONE_YEAR, FIVE_YEARS]
+    EarningsHorizon:
+      type: string
+      enum: [TODAY, NEXT_7_DAYS, NEXT_30_DAYS, ALL]
+    GenerationSource:
+      type: string
+      enum: [AI_GEMINI, AI_OLLAMA, DETERMINISTIC_FALLBACK]
+    MarketSessionState:
+      type: string
+      enum: [OPEN, PRE_MARKET, AFTER_HOURS, CLOSED]
+
+    SubviewFreshnessDto:
+      type: object
+      required: [subviewKey, cadenceTier, status, stale, lastValidAsOfUtc]
+      properties:
+        subviewKey: { type: string }
+        cadenceTier:
+          type: string
+          enum: [INTRADAY_15M, DAILY, QUARTERLY_13F, WEEKDAY_TWICE]
+        status:
+          type: string
+          enum: [FRESH, STALE, DEGRADED]
+        stale:
+          type: boolean
+          description: Verdadeiro quando servido via stale-while-revalidate ou degradação parcial (`status != FRESH`).
+        lastValidAsOfUtc:
+          type: ["string", "null"]
+          format: date-time
+          description: Instante UTC da última leitura válida persistida para esta subvisão.
+        activeProvider:
+          type: ["string", "null"]
+          description: Provedor ativo ou fallback utilizado (ex. YAHOO_BATCH, FINNHUB_FALLBACK, SEC_EDGAR, FRED_FALLBACK, STALE_CACHE).
+        displayTimezone:
+          type: string
+          example: America/Sao_Paulo
+        userNoticePtBr:
+          type: ["string", "null"]
+          description: Aviso isolado em PT-BR quando `STALE` ou `DEGRADED`, sem detalhes técnicos.
+
+    MacroIndexDto:
+      type: object
+      required: [indexCode, displayName, currentValue, dailyChangePct, unitCurrency, marketStatus, referenceAsOfUtc]
+      properties:
+        indexCode:
+          type: string
+          enum: [IBOVESPA, SP500, NASDAQ, USDBRL]
+        displayName: { type: string }
+        currentValue: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        unitCurrency: { type: string, enum: [PTS, USD, BRL] }
+        marketStatus: { $ref: '#/components/schemas/MarketSessionState' }
+        referenceAsOfUtc: { type: string, format: date-time }
+
+    HighlightStockItemDto:
+      type: object
+      required: [ticker, companyName, priceUsd, dailyChangePct, priceDirection, dailyVolume, dollarVolumeUsd, liquidityTier, lowLiquidityWarning]
+      properties:
+        ticker: { type: string }
+        companyName: { type: string }
+        sectorNamePt: { type: string }
+        priceUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        priceDirection: { type: string, enum: [UP, DOWN, FLAT] }
+        dailyVolume: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dollarVolumeUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        marketCapUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        liquidityTier: { type: string, enum: [MEGA, LARGE, MID, SMALL] }
+        lowLiquidityWarning:
+          type: boolean
+          description: Verdadeiro para small caps ou baixa liquidez financeira em Maiores Altas.
+
+    SectorHeatmapTileDto:
+      type: object
+      required: [sectorCode, sectorNamePt, period, returnPct, monitoredStockCount, smallSampleWarning]
+      properties:
+        sectorCode: { $ref: '#/components/schemas/SectorCode' }
+        sectorNamePt: { type: string }
+        period: { $ref: '#/components/schemas/SectorPeriod' }
+        returnPct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        monitoredStockCount: { type: integer, minimum: 0 }
+        smallSampleWarning: { type: boolean }
+        leaderTicker: { type: ["string", "null"] }
+        laggardTicker: { type: ["string", "null"] }
+
+    OverviewResponse:
+      type: object
+      required: [marketFocusLabelPt, macroIndices, highlights, sectorHeatmap, summaryBlocks, freshness, blockFreshness]
+      properties:
+        marketFocusLabelPt:
+          type: string
+          example: Ações Americanas (EUA — Top 200)
+        macroIndices:
+          type: array
+          items: { $ref: '#/components/schemas/MacroIndexDto' }
+        highlights:
+          type: object
+          required: [gainers, losers, mostActive]
+          properties:
+            gainers: { type: array, items: { $ref: '#/components/schemas/HighlightStockItemDto' } }
+            losers: { type: array, items: { $ref: '#/components/schemas/HighlightStockItemDto' } }
+            mostActive: { type: array, items: { $ref: '#/components/schemas/HighlightStockItemDto' } }
+        sectorHeatmap:
+          type: array
+          items: { $ref: '#/components/schemas/SectorHeatmapTileDto' }
+        summaryBlocks:
+          type: object
+          required: [shortInterest, insiders, institutionalFunds, rsiExtremes, latestNews, usEventsAndIpos, topDividendPayers]
+          properties:
+            shortInterest:
+              type: array
+              items:
+                type: object
+                required: [ticker, companyName, shortInterestPct]
+                properties:
+                  ticker: { type: string }
+                  companyName: { type: string }
+                  shortInterestPct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+                  shortRatioDays: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            insiders:
+              type: array
+              items: { $ref: '#/components/schemas/InsiderTradeDto' }
+            institutionalFunds:
+              type: array
+              items: { $ref: '#/components/schemas/InstitutionalFundSummaryDto' }
+            rsiExtremes:
+              type: object
+              required: [oversold, overbought]
+              properties:
+                oversold: { type: array, items: { $ref: '#/components/schemas/RsiSummaryItemDto' } }
+                overbought: { type: array, items: { $ref: '#/components/schemas/RsiSummaryItemDto' } }
+            latestNews:
+              type: array
+              items: { $ref: '#/components/schemas/StockNewsItemDto' }
+            usEventsAndIpos:
+              type: object
+              required: [upcomingEvents, upcomingIpos]
+              properties:
+                upcomingEvents: { type: array, items: { $ref: '#/components/schemas/EconomicEventDto' } }
+                upcomingIpos: { type: array, items: { $ref: '#/components/schemas/UsIpoItemDto' } }
+            topDividendPayers:
+              type: array
+              items: { $ref: '#/components/schemas/DividendItemDto' }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+        blockFreshness:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    RsiSummaryItemDto:
+      type: object
+      required: [ticker, companyName, rsi14, priceUsd, dailyChangePct]
+      properties:
+        ticker: { type: string }
+        companyName: { type: string }
+        rsi14: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        priceUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+
+    UsIpoItemDto:
+      type: object
+      required: [ticker, companyName, exchange, expectedDate, status]
+      properties:
+        ticker: { type: string }
+        companyName: { type: string }
+        exchange: { type: string }
+        expectedDate: { type: string, format: date }
+        priceRangeDisplay: { type: ["string", "null"] }
+        status: { type: string, enum: [UPCOMING, PRICED, WITHDRAWN] }
+
+    HighlightsExpandedResponse:
+      type: object
+      required: [category, volumeDirectionHintPt, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        category: { $ref: '#/components/schemas/HighlightCategory' }
+        volumeDirectionHintPt:
+          type: ["string", "null"]
+          example: Alto volume representa soma de compras e vendas e ocorre tanto em altas quanto em quedas.
+        items: { type: array, items: { $ref: '#/components/schemas/HighlightStockItemDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    SectorDetailResponse:
+      type: object
+      required: [sector, constituents, freshness]
+      properties:
+        sector: { $ref: '#/components/schemas/SectorHeatmapTileDto' }
+        constituents:
+          type: array
+          items:
+            type: object
+            required: [ticker, companyName, priceUsd, periodReturnPct, dailyChangePct]
+            properties:
+              ticker: { type: string }
+              companyName: { type: string }
+              priceUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              periodReturnPct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              marketCapUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    MarketStockRowDto:
+      type: object
+      required: [ticker, companyName, sectorCode, sectorNamePt, priceUsd, dailyChangePct, marketStatus]
+      properties:
+        ticker: { type: string }
+        companyName: { type: string }
+        sectorCode: { $ref: '#/components/schemas/SectorCode' }
+        sectorNamePt: { type: string }
+        priceUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        marketCapUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        change12mPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        peRatio: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$', description: "null quando prejuízo (exibir —)" }
+        roePct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$', description: "null quando PL negativo (exibir —)" }
+        oscillation1yPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        rsi14: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        distanceFromHighPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        daysToNextEarnings: { type: ["integer", "null"] }
+        marketStatus: { $ref: '#/components/schemas/MarketSessionState' }
+
+    MarketPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages, freshness]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/MarketStockRowDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    TickerSearchResponse:
+      type: object
+      required: [items, queriedExternalSource]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [ticker, companyName, exchange, top200]
+            properties:
+              ticker: { type: string }
+              companyName: { type: string }
+              exchange: { type: string }
+              sectorNamePt: { type: ["string", "null"] }
+              priceUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              top200: { type: boolean }
+        queriedExternalSource: { type: boolean }
+
+    OhlcvPointDto:
+      type: object
+      required: [tradeDate, open, high, low, close, adjustedClose, volume]
+      properties:
+        tradeDate: { type: string, format: date }
+        open: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        high: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        low: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        close: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        adjustedClose: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        volume: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+
+    QualitativeContextDto:
+      type: object
+      required: [favorPoints, attentionPoints, riskPoints, generationSource, generatedAtUtc, nonAdvisoryDisclaimer]
+      properties:
+        favorPoints:
+          type: array
+          items: { type: string }
+          description: Bloco Informações a Favor (PT-BR).
+        attentionPoints:
+          type: array
+          items: { type: string }
+          description: Bloco Pontos de Atenção (PT-BR).
+        riskPoints:
+          type: array
+          items: { type: string }
+          description: Bloco Informações de Risco (PT-BR).
+        generationSource: { $ref: '#/components/schemas/GenerationSource' }
+        generatedAtUtc: { type: string, format: date-time }
+        nonAdvisoryDisclaimer: { type: string }
+
+    FiveYearOverviewDto:
+      type: object
+      required: [hasFullFiveYears, historySpanDays, points]
+      properties:
+        hasFullFiveYears: { type: boolean }
+        historySpanDays: { type: integer }
+        firstAvailableDate: { type: ["string", "null"], format: date }
+        partialHistoryNoticePtBr:
+          type: ["string", "null"]
+          example: Histórico disponível desde 05/2023 (empresa listada há menos de 5 anos).
+        totalReturnPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        fiveYearHighUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        fiveYearLowUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        points:
+          type: array
+          items: { $ref: '#/components/schemas/OhlcvPointDto' }
+
+    TickerDetailMetricsDto:
+      allOf:
+        - $ref: '#/components/schemas/MarketStockRowDto'
+        - type: object
+          properties:
+            high52wUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            low52wUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            shortInterestPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            shortRatioDays: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            dividendYieldPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            quoteAsOfUtc: { type: ["string", "null"], format: date-time }
+            fundamentalsAsOfUtc: { type: ["string", "null"], format: date-time }
+            shortInterestAsOfUtc: { type: ["string", "null"], format: date-time }
+
+    TickerDetailResponse:
+      type: object
+      required: [instrument, metrics, chartSeries, qualitativeContext, earningsHistory, recentInsiders, companyNews, fiveYearOverview, nonAdvisoryDisclaimer, freshness, sectionFreshness]
+      properties:
+        instrument:
+          type: object
+          required: [ticker, companyName, exchange, sectorCode, sectorNamePt, top200]
+          properties:
+            ticker: { type: string }
+            companyName: { type: string }
+            exchange: { type: string }
+            sectorCode: { $ref: '#/components/schemas/SectorCode' }
+            sectorNamePt: { type: string }
+            industryName: { type: ["string", "null"] }
+            ipoDate: { type: ["string", "null"], format: date }
+            top200: { type: boolean }
+        metrics: { $ref: '#/components/schemas/TickerDetailMetricsDto' }
+        chartSeries:
+          type: array
+          items: { $ref: '#/components/schemas/OhlcvPointDto' }
+        qualitativeContext: { $ref: '#/components/schemas/QualitativeContextDto' }
+        earningsHistory:
+          type: array
+          items: { $ref: '#/components/schemas/EarningsEventDto' }
+        nextEarnings:
+          oneOf:
+            - $ref: '#/components/schemas/EarningsEventDto'
+            - type: "null"
+        recentInsiders:
+          type: array
+          items: { $ref: '#/components/schemas/InsiderTradeDto' }
+        companyNews:
+          type: array
+          items: { $ref: '#/components/schemas/StockNewsItemDto' }
+        fiveYearOverview: { $ref: '#/components/schemas/FiveYearOverviewDto' }
+        nonAdvisoryDisclaimer: { type: string }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+        sectionFreshness:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    CompareStocksResponse:
+      type: object
+      required: [maxAllowedTickers, range, normalizedSeries, sideBySideMetrics, freshness]
+      properties:
+        maxAllowedTickers:
+          type: integer
+          const: 3
+        range: { $ref: '#/components/schemas/ChartRange' }
+        normalizedSeries:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: object
+            required: [ticker, companyName, points]
+            properties:
+              ticker: { type: string }
+              companyName: { type: string }
+              points:
+                type: array
+                items:
+                  type: object
+                  required: [tradeDate, normalizedReturnPct, closeUsd]
+                  properties:
+                    tradeDate: { type: string, format: date }
+                    normalizedReturnPct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+                    closeUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        sideBySideMetrics:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: { $ref: '#/components/schemas/MarketStockRowDto' }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    EarningsEventDto:
+      type: object
+      required: [id, ticker, companyName, fiscalQuarter, reportDate, releaseSession, status, reactionReferenceType]
+      properties:
+        id: { type: string, format: uuid }
+        ticker: { type: string }
+        companyName: { type: string }
+        fiscalQuarter: { type: string }
+        reportDate: { type: string, format: date }
+        scheduledAtUtc: { type: ["string", "null"], format: date-time }
+        displayTimezone: { type: string, example: America/Sao_Paulo }
+        releaseSession: { type: string, enum: [BMO, AMC, DMT, TBD] }
+        status: { type: string, enum: [SCHEDULED, REPORTED] }
+        epsEstimate: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        epsActual: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        epsSurprisePct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        revenueEstimateUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        revenueActualUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        revenueSurprisePct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        priceReactionPct:
+          type: ["string", "null"]
+          format: decimal
+          pattern: '^-?\d+(\.\d+)?$'
+          description: Reação real do preço pós-balanço (independente da direção da surpresa).
+        reactionReferenceType: { type: string, enum: [PENDING, INTRADAY_LATEST, CLOSE_TO_CLOSE] }
+
+    EarningsPageResponse:
+      type: object
+      required: [horizon, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        horizon: { $ref: '#/components/schemas/EarningsHorizon' }
+        items: { type: array, items: { $ref: '#/components/schemas/EarningsEventDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    StockNewsItemDto:
+      type: object
+      required: [id, title, sourceName, externalUrl, publishedAtUtc, relatedTickers]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        summary: { type: ["string", "null"] }
+        sourceName: { type: string }
+        externalUrl: { type: string, format: uri }
+        publishedAtUtc: { type: string, format: date-time }
+        relatedTickers:
+          type: array
+          items: { type: string }
+
+    NewsPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages, freshness]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/StockNewsItemDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    InsiderTradeDto:
+      type: object
+      required: [id, ticker, companyName, insiderName, executiveRole, transactionType, sharesQuantity, totalValueUsd, transactionDate, filingDate]
+      properties:
+        id: { type: string, format: uuid }
+        ticker: { type: string }
+        companyName: { type: string }
+        insiderName: { type: string }
+        executiveRole: { type: string }
+        transactionType: { type: string, enum: [BUY, SELL] }
+        sharesQuantity: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        pricePerShareUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        totalValueUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        transactionDate: { type: string, format: date }
+        filingDate: { type: string, format: date }
+
+    InsidersPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages, freshness]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/InsiderTradeDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    InstitutionalFundSummaryDto:
+      type: object
+      required: [id, fundName, reportQuarter, quarterEndDate, filingDate, totalEquityValueUsd, totalPositionsCount, newEntriesCount, increasedCount, reducedOrExitedCount, lagDisclosureNotice]
+      properties:
+        id: { type: string, format: uuid }
+        fundName: { type: string }
+        managerName: { type: ["string", "null"] }
+        reportQuarter: { type: string, example: 2026Q3 }
+        quarterEndDate: { type: string, format: date }
+        filingDate: { type: string, format: date }
+        quarterlyReturnPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        totalEquityValueUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        totalPositionsCount: { type: integer }
+        newEntriesCount: { type: integer }
+        increasedCount: { type: integer }
+        reducedOrExitedCount: { type: integer }
+        lagDisclosureNotice: { type: string }
+
+    FundsPageResponse:
+      type: object
+      required: [global13fLagDisclosurePtBr, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        global13fLagDisclosurePtBr: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/InstitutionalFundSummaryDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    FundHoldingItemDto:
+      type: object
+      required: [issuerName, cusip, portfolioWeightPct, positionValueUsd, sharesHeld, changeType]
+      properties:
+        ticker: { type: ["string", "null"] }
+        issuerName: { type: string }
+        cusip: { type: string }
+        portfolioWeightPct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        positionValueUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        sharesHeld: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        changeType: { type: string, enum: [NEW, INCREASED, REDUCED, UNCHANGED, EXITED] }
+        sharesChangePct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        periodPerformancePct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+
+    FundHoldingsResponse:
+      type: object
+      required: [fund, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        fund: { $ref: '#/components/schemas/InstitutionalFundSummaryDto' }
+        items: { type: array, items: { $ref: '#/components/schemas/FundHoldingItemDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    EtfSummaryDto:
+      type: object
+      required: [ticker, name, category, themeLabelPt, priceUsd, dailyChangePct, constituentsCount]
+      properties:
+        ticker: { type: string }
+        name: { type: string }
+        category: { type: string, enum: [BROAD_INDEX, THEMATIC, SECTOR] }
+        themeLabelPt: { type: string }
+        priceUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        aumUsd: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        expenseRatioPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        dividendYieldPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        constituentsCount: { type: integer }
+
+    EtfsPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages, freshness]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/EtfSummaryDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    EtfConstituentsResponse:
+      type: object
+      required: [etf, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        etf: { $ref: '#/components/schemas/EtfSummaryDto' }
+        items:
+          type: array
+          items:
+            type: object
+            required: [constituentTicker, constituentName, weightPct, asOfDate]
+            properties:
+              constituentTicker: { type: string }
+              constituentName: { type: string }
+              weightPct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              sharesHeld: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              asOfDate: { type: string, format: date }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    DividendItemDto:
+      type: object
+      required: [id, ticker, companyName, exDividendDate, amountPerShareUsd, frequency]
+      properties:
+        id: { type: string, format: uuid }
+        ticker: { type: string }
+        companyName: { type: string }
+        exDividendDate: { type: string, format: date }
+        recordDate: { type: ["string", "null"], format: date }
+        paymentDate: { type: ["string", "null"], format: date }
+        amountPerShareUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        annualizedYieldPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        frequency: { type: string, enum: [MONTHLY, QUARTERLY, SEMI_ANNUAL, ANNUAL, SPECIAL] }
+
+    DividendsPageResponse:
+      type: object
+      required: [items, page, size, totalElements, totalPages, freshness]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/DividendItemDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    EconomicEventDto:
+      type: object
+      required: [id, eventName, category, eventDate, scheduledAtUtc, displayTimezone, importanceLevel, status]
+      properties:
+        id: { type: string, format: uuid }
+        eventName: { type: string }
+        category: { type: string }
+        eventDate: { type: string, format: date }
+        scheduledAtUtc: { type: string, format: date-time }
+        displayTimezone: { type: string, example: America/Sao_Paulo }
+        importanceLevel:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: Nível de impacto visual em 3 pontos (1=Baixo, 2=Médio, 3=Alto).
+        status: { type: string, enum: [SCHEDULED, RELEASED] }
+        actualDisplay: { type: ["string", "null"], description: "null enquanto SCHEDULED (exibir — / Aguardando)" }
+        forecastDisplay: { type: ["string", "null"] }
+        previousDisplay: { type: ["string", "null"] }
+
+    EconomicCalendarResponse:
+      type: object
+      required: [displayTimezone, items, emptyPeriodMessagePtBr, freshness]
+      properties:
+        displayTimezone: { type: string, example: America/Sao_Paulo }
+        items: { type: array, items: { $ref: '#/components/schemas/EconomicEventDto' } }
+        emptyPeriodMessagePtBr:
+          type: ["string", "null"]
+          example: Nenhum evento macroeconômico dos EUA programado para o período selecionado.
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    AccelerationCardDto:
+      type: object
+      required: [id, ticker, companyName, sectorNamePt, calculationDate, score, stage, stageColor, stageLabelPt, explanationPtBr, generationSource, scoreBreakdown, keyMetrics, recentNews, nonAdvisoryDisclaimer]
+      properties:
+        id: { type: string, format: uuid }
+        ticker: { type: string }
+        companyName: { type: string }
+        sectorNamePt: { type: string }
+        calculationDate: { type: string, format: date }
+        score: { type: integer, minimum: 0, maximum: 100 }
+        stage: { type: string, enum: [EARLY_GREEN, HEATED_YELLOW, BREAKOUT_ADVANCED] }
+        stageColor: { type: string, enum: [GREEN, YELLOW, CYAN] }
+        stageLabelPt: { type: string }
+        explanationPtBr: { type: string }
+        generationSource: { $ref: '#/components/schemas/GenerationSource' }
+        scoreBreakdown:
+          type: object
+          required: [momentumPts, rsiZonePts, highProximityPts, relativeVolumePts, catalystPts]
+          properties:
+            momentumPts: { type: integer }
+            rsiZonePts: { type: integer }
+            highProximityPts: { type: integer }
+            relativeVolumePts: { type: integer }
+            catalystPts: { type: integer }
+        keyMetrics:
+          type: object
+          properties:
+            priceUsd: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            rsi14: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            distanceFromHighPct: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+            relativeVolumeRatio: { type: ["string", "null"], format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+        recentNews:
+          type: array
+          items: { $ref: '#/components/schemas/StockNewsItemDto' }
+        nonAdvisoryDisclaimer: { type: string }
+
+    AccelerationPageResponse:
+      type: object
+      required: [nonAdvisoryDisclaimer, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        nonAdvisoryDisclaimer: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/AccelerationCardDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    DailyReportSummaryDto:
+      type: object
+      required: [id, tradingDate, editionType, editionLabelPt, generatedAtUtc, displayTimezone, titlePtBr, generationSource]
+      properties:
+        id: { type: string, format: uuid }
+        tradingDate: { type: string, format: date }
+        editionType: { type: string, enum: [PRE_MARKET, MARKET_CLOSE] }
+        editionLabelPt: { type: string }
+        generatedAtUtc: { type: string, format: date-time }
+        displayTimezone: { type: string, example: America/Sao_Paulo }
+        titlePtBr: { type: string }
+        generationSource: { $ref: '#/components/schemas/GenerationSource' }
+
+    DailyReportDetailResponse:
+      type: object
+      required: [summary, executiveSummaryPtBr, marketIndicators, stockHighlights, nonAdvisoryDisclaimer]
+      properties:
+        summary: { $ref: '#/components/schemas/DailyReportSummaryDto' }
+        executiveSummaryPtBr: { type: string }
+        marketIndicators:
+          type: array
+          items: { $ref: '#/components/schemas/MacroIndexDto' }
+        stockHighlights:
+          type: array
+          items:
+            type: object
+            required: [ticker, companyName, dailyChangePct, contextPtBr]
+            properties:
+              ticker: { type: string }
+              companyName: { type: string }
+              dailyChangePct: { type: string, format: decimal, pattern: '^-?\d+(\.\d+)?$' }
+              contextPtBr: { type: string }
+        nonAdvisoryDisclaimer: { type: string }
+
+    ReportsPageResponse:
+      type: object
+      required: [marketCalendarContext, nonAdvisoryDisclaimer, items, page, size, totalElements, totalPages, freshness]
+      properties:
+        marketCalendarContext:
+          type: object
+          required: [isTradingDayToday, latestPublishedTradingDate, nextExpectedPublicationAtUtc]
+          properties:
+            isTradingDayToday: { type: boolean }
+            latestPublishedTradingDate: { type: ["string", "null"], format: date }
+            nextExpectedPublicationAtUtc: { type: string, format: date-time }
+            nonTradingDayNoticePtBr:
+              type: ["string", "null"]
+              example: Mercado americano fechado hoje (fim de semana/feriado oficial). Exibindo a edição mais recente do último dia útil; próxima publicação prevista no próximo pregão às 07:50 BRT.
+        latestReport:
+          oneOf:
+            - $ref: '#/components/schemas/DailyReportDetailResponse'
+            - type: "null"
+        nonAdvisoryDisclaimer: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/DailyReportSummaryDto' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+        freshness: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    SubviewsStatusResponse:
+      type: object
+      required: [evaluatedAtUtc, subviews]
+      properties:
+        evaluatedAtUtc: { type: string, format: date-time }
+        subviews:
+          type: array
+          items: { $ref: '#/components/schemas/SubviewFreshnessDto' }
+
+    ProblemDetail:
+      type: object
+      description: Contrato padronizado de erros RFC 9457 (sem exposição de stack trace, SQL ou segredos).
+      additionalProperties: true
+      required: [type, title, status, detail, code, timestamp, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - RESOURCE_NOT_FOUND
+            - COMPARE_LIMIT_EXCEEDED
+            - DUPLICATE_TICKER_IN_COMPARE
+            - INVALID_SORT_FIELD
+            - RATE_LIMIT_EXCEEDED
+            - UPSTREAM_UNAVAILABLE
+        timestamp: { type: string, format: date-time }
+        traceId: { type: string }
+        violations:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+              rejectedValue:
+                type: ["string", "null"]
+                description: Representação textual sanitizada do valor rejeitado quando aplicável.

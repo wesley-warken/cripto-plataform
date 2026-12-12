@@ -1,0 +1,1317 @@
+openapi: 3.1.0
+info:
+  title: Crypto & Stocks Unified Platform — Platform, Social, News & Deep Chart API
+  version: 1.0.0
+  description: >
+    Contrato OpenAPI 3.1 da Feature 007 (Shell da Plataforma, Preferências Globais,
+    Inteligência Social, Central de Notícias e Deep Chart). Todas as entradas são
+    validadas via Jakarta Bean Validation sobre Java records imutáveis, valores decimais
+    são serializados como strings decimais exatas (BigDecimal, zero double/float),
+    timestamps operam em UTC (ISO-8601) e erros seguem estritamente RFC 9457 (ProblemDetail).
+    Postura estritamente informativa e não-custodial (Princípio VI).
+servers:
+  - url: http://localhost:8080
+    description: Instância local da plataforma (Fase 1 — acesso aberto com fronteira owner_id + RLS)
+
+# Fase 1: acesso aberto direto com isolamento de titularidade via owner_id + PostgreSQL FORCE RLS.
+# Fase 2: habilitar bearerAuth (JWT/OAuth2) declarado em components.securitySchemes sem quebrar o contrato.
+security: []
+
+tags:
+  - name: Platform
+    description: Navegação global unificada e preferências transversais da instância
+  - name: Social
+    description: Inteligência social em fontes públicas gratuitas (cadência 30 min) e degradação graciosa
+  - name: News
+    description: Central curada de notícias de mercado (Monitor -> Notícias)
+  - name: DeepChart
+    description: Análise técnica automatizada sob demanda por imagem com pipeline seguro em 4 estágios
+
+paths:
+  /api/v1/platform/navigation:
+    get:
+      tags: [Platform]
+      operationId: getPlatformNavigation
+      summary: Obtém a estrutura da barra de navegação global unificada e submenus do Monitor
+      description: >
+        Retorna todos os módulos disponíveis com acesso irrestrito (Portfólio como tela inicial padrão),
+        os submenus do Monitor (incluindo Notícias ativo e Money Flow / Topo Hunter como extensões futuras)
+        e o aviso universal de postura não-consultiva.
+      responses:
+        '200':
+          description: Mapa de navegação global carregado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformNavigationResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/platform/preferences:
+    get:
+      tags: [Platform]
+      operationId: getGlobalPreferences
+      summary: Obtém as preferências globais da instância para o titular atual (owner_id)
+      description: >
+        Retorna a moeda preferencial de exibição/cotação (padrão USD em ambiente limpo),
+        o último módulo ativo e o fuso horário de exibição. Filtrado por owner_id + PostgreSQL RLS.
+      responses:
+        '200':
+          description: Preferências globais restauradas com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlobalPreferencesResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+    put:
+      tags: [Platform]
+      operationId: updateGlobalPreferences
+      summary: Atualiza as preferências globais do titular atual (moeda, módulo ativo e fuso horário)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateGlobalPreferencesRequest'
+      responses:
+        '200':
+          description: Preferências globais atualizadas com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlobalPreferencesResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/social/ranking:
+    get:
+      tags: [Social]
+      operationId: listSocialRanking
+      summary: Lista o ranking dos criptoativos com maior atenção comunitária em fontes públicas gratuitas
+      description: >
+        Retorna métricas agregadas de engajamento social (menções, interações e variação percentual)
+        atualizadas em ciclo consolidado de 30 minutos a partir de fontes públicas gratuitas
+        (Bluesky Public AppView a cada 30 min + CoinGecko Trending em cache de 60 min [720 req/mês]
+        + Reddit OAuth2 opcional). Cada ativo inclui link de navegação gráfica resolvido na moeda preferencial
+        do usuário (USD padrão, 0% de redirecionamento acidental para BRL).
+      parameters:
+        - name: q
+          in: query
+          description: Termo de busca por ticker ou nome do criptoativo (suporta acentuação PT-BR; sanitizado no servidor)
+          required: false
+          schema:
+            type: string
+            maxLength: 60
+            pattern: '^[\p{L}0-9 ._-]{0,60}$'
+        - name: sort
+          in: query
+          description: Critério de ordenação validado por allowlist estrita
+          required: false
+          schema:
+            type: string
+            enum:
+              - rank,asc
+              - engagementScore,desc
+              - mentionCount,desc
+              - interactionCount,desc
+              - activityDeltaPct,desc
+              - activityDeltaPct,asc
+            default: rank,asc
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Ranking social retornado com sucesso (incluindo estado de fontes e aviso não-consultivo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SocialRankingPageResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/social/assets/{symbol}:
+    get:
+      tags: [Social]
+      operationId: getSocialAssetDetail
+      summary: Obtém o resumo social detalhado e os principais influenciadores públicos de um criptoativo
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          description: Ticker canônico do criptoativo (ex. DOGE, SUI, PEPE, TON, POPCAT)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 24
+            pattern: '^[A-Za-z0-9._-]{1,24}$'
+      responses:
+        '200':
+          description: Detalhe social e lista de influenciadores públicos do criptoativo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SocialAssetDetailResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/social/sources/status:
+    get:
+      tags: [Social]
+      operationId: getSocialSourcesStatus
+      summary: Consulta o estado de disponibilidade de cada rede/fonte social externa
+      description: >
+        Expõe transparência operacional por rede (Bluesky Public, CoinGecko Trending, Reddit OAuth2 opcional
+        e degradação regional/paga para X/Twitter) para renderização isolada de avisos parciais sem quebrar a tela.
+      responses:
+        '200':
+          description: Estado consolidado das fontes sociais
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SocialSourcesStatusResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/social/sources/refresh:
+    post:
+      tags: [Social]
+      operationId: triggerSocialSourcesRefresh
+      summary: Solicita nova tentativa de atualização das fontes sociais (respeitando cooldown e rate limit)
+      responses:
+        '200':
+          description: Resultado imediato da verificação/atualização parcial das fontes sociais
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SocialSourcesStatusResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/news:
+    get:
+      tags: [News]
+      operationId: listMarketNews
+      summary: Lista notícias curadas de mercado ordenadas por recência com filtros por ativo e tema
+      description: >
+        Central acessível via Monitor -> Notícias (pl_news_item). Ingere exclusivamente o feed unificado
+        macro & cripto via Finnhub Free (/news?category=general,crypto) + RSS/Atom direto de publishers
+        cripto/macro com parser anti-XXE e sanitização OWASP (sem sobrepor st_stock_news de 004).
+        Em indisponibilidade dos provedores, retorna o último feed persistido com stale=true e timestamp asOf explícito.
+      parameters:
+        - name: q
+          in: query
+          description: Pesquisa textual ou nome de ativo (ex. Bitcoin, Nvidia, Inflação, Dólar, Petróleo; suporta acentuação PT-BR)
+          required: false
+          schema:
+            type: string
+            maxLength: 80
+            pattern: '^[\p{L}0-9 ._-]{0,80}$'
+        - name: symbol
+          in: query
+          description: Filtra por ticker exato citado na notícia (ex. BTC, NVDA, PETR4)
+          required: false
+          schema:
+            type: string
+            maxLength: 24
+            pattern: '^[A-Za-z0-9._-]{1,24}$'
+        - name: category
+          in: query
+          description: Filtro temático de mercado
+          required: false
+          schema:
+            $ref: '#/components/schemas/NewsCategory'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Lista paginada de notícias curadas de mercado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsPageResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/news/{id}:
+    get:
+      tags: [News]
+      operationId: getNewsItemDetail
+      summary: Obtém os metadados completos, ativos citados e link externo verificado de uma notícia
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detalhe da notícia encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsItemResponse'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/news/refresh:
+    post:
+      tags: [News]
+      operationId: triggerNewsRefresh
+      summary: Aciona atualização manual do feed de notícias respeitando cooldown e proteção Bucket4j
+      responses:
+        '200':
+          description: Feed atualizado ou estado preservado com aviso de indisponibilidade parcial
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsRefreshStatusResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/deep-chart/analyses:
+    post:
+      tags: [DeepChart]
+      operationId: createDeepChartAnalysis
+      summary: Envia imagem de gráfico (<= 10 MB) para validação segura em 4 estágios e leitura técnica por IA
+      description: >
+        Protegido por Bucket4j estrito (3 req/min e 15 req/hora) e pipeline de upload em 4 estágios:
+        (1) magic bytes + Apache Tika 4.2 (somente PNG, JPEG, WebP; bloqueio absoluto de SVG/HTML/PDF);
+        (2) guarda anti-decompression-bomb (<= 16 MP, >= 100x100);
+        (3) decodificação e re-codificação limpa com TwelveMonkeys 3.14 removendo 100% de EXIF/payloads;
+        (4) persistência isolada fora do webroot com chave UUID + leitura via Spring AI (Gemini Free / Ollama Local).
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Captura de tela de gráfico de mercado (PNG, JPEG ou WebP, máximo 10 MB)
+                marketHint:
+                  $ref: '#/components/schemas/DeepChartMarketHint'
+      responses:
+        '201':
+          description: Leitura técnica estruturada gerada com sucesso (completa ou parcial sem escala de preços)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeepChartAnalysisResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/InvalidImageOrUnreadableChart'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/AiQuotaExceeded'
+    get:
+      tags: [DeepChart]
+      operationId: listDeepChartAnalyses
+      summary: Lista o histórico recente de análises Deep Chart do titular atual (owner_id + RLS)
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Histórico recente de análises retornado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeepChartHistoryPageResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/deep-chart/analyses/{id}:
+    get:
+      tags: [DeepChart]
+      operationId: getDeepChartAnalysis
+      summary: Obtém o resultado estruturado completo de uma análise Deep Chart do titular atual
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Análise Deep Chart encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeepChartAnalysisResponse'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+    delete:
+      tags: [DeepChart]
+      operationId: deleteDeepChartAnalysis
+      summary: Exclui individualmente uma análise do histórico e remove o arquivo sanitizado do disco
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Análise e arquivo sanitizado excluídos com sucesso
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/deep-chart/analyses/{id}/image:
+    get:
+      tags: [DeepChart]
+      operationId: getDeepChartSanitizedImage
+      summary: Serve exclusivamente a imagem re-codificada e sanitizada (sem EXIF) da análise do titular
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Imagem sanitizada servida fora do webroot com X-Content-Type-Options nosniff
+          headers:
+            X-Content-Type-Options:
+              schema:
+                type: string
+                const: nosniff
+            Content-Disposition:
+              schema:
+                type: string
+                example: inline
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/deep-chart/analyses/{id}/retry:
+    post:
+      tags: [DeepChart]
+      operationId: retryDeepChartAnalysis
+      summary: Reexecuta a leitura por IA sobre uma imagem já sanitizada após limite temporário de cota (503)
+      description: >
+        Preserva a pré-visualização da imagem e evita reenvio do arquivo quando a tentativa anterior
+        retornou FAILED_AI_QUOTA ou FAILED_PROVIDER. Sujeito à mesma faixa Bucket4j da IA (3 req/min, 15 req/hora).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Nova tentativa concluída com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeepChartAnalysisResponse'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '409':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '422':
+          $ref: '#/components/responses/InvalidImageOrUnreadableChart'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/AiQuotaExceeded'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        Esquema reservado para a Fase 2 (autenticação OAuth2/OIDC/JWT propagando jwt.getSubject()
+        para OwnerContextPort + PostgreSQL FORCE ROW LEVEL SECURITY). Na Fase 1 a API opera em
+        acesso aberto direto (top-level security: []) com fronteira de titularidade por owner_id.
+
+  parameters:
+    PageParam:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    SizeParam:
+      name: size
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 250
+        default: 25
+
+  responses:
+    ValidationFailed:
+      description: Erro de validação de entrada (RFC 9457)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ResourceNotFound:
+      description: Recurso não encontrado para o titular atual (RFC 9457)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    BusinessRuleViolation:
+      description: Conflito de regra de negócio ou estado inválido para reexecução (RFC 9457)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    PayloadTooLarge:
+      description: Arquivo excede o limite máximo rígido de 10 MB (RFC 9457)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/payload-too-large
+            title: Arquivo Acima do Limite Permitido
+            status: 413
+            detail: O arquivo enviado excede o limite máximo de 10 MB. Envie uma captura de tela em PNG, JPEG ou WebP de até 10 MB.
+            instance: /api/v1/deep-chart/analyses
+            code: PAYLOAD_TOO_LARGE
+            timestamp: '2026-11-26T23:30:00Z'
+            traceId: 9a1b2c3d4e5f6071
+    UnsupportedMediaType:
+      description: Formato não suportado, extensão falsificada ou tipo proibido como SVG/HTML/PDF (RFC 9457)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/unsupported-media-type
+            title: Formato de Imagem Não Suportado
+            status: 415
+            detail: Envie apenas imagens reais nos formatos PNG, JPEG ou WebP. Arquivos SVG, HTML, PDF ou com cabeçalho adulterado são bloqueados por segurança.
+            instance: /api/v1/deep-chart/analyses
+            code: UNSUPPORTED_MEDIA_TYPE
+            timestamp: '2026-11-26T23:30:00Z'
+            traceId: 1122334455667788
+    InvalidImageOrUnreadableChart:
+      description: Imagem corrompida, bomba de descompressão (> 16 MP), não-gráfico ou captura ilegível/borrada (RFC 9457)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/invalid-image-content
+            title: Imagem Inadequada para Leitura Gráfica
+            status: 422
+            detail: A imagem enviada não apresenta um gráfico de mercado legível. Capture novamente a tela inteira do gráfico de velas com boa nitidez e eixo de preços visível.
+            instance: /api/v1/deep-chart/analyses
+            code: INVALID_IMAGE_CONTENT
+            timestamp: '2026-11-26T23:30:00Z'
+            traceId: aabbccddeeff0011
+    RateLimitExceeded:
+      description: >
+        Limite de taxa Bucket4j atingido (RFC 9457). O atraso sugerido é enviado no cabeçalho HTTP
+        Retry-After e opcionalmente no membro de extensão RFC 9457 retryAfterSeconds (permitido via
+        additionalProperties: true).
+      headers:
+        Retry-After:
+          description: Segundos sugeridos antes de tentar novamente
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/rate-limit-exceeded
+            title: Muitas Requisições
+            status: 429
+            detail: Limite temporário de requisições atingido. Aguarde alguns segundos antes de tentar novamente.
+            instance: /api/v1/deep-chart/analyses
+            code: RATE_LIMIT_EXCEEDED
+            timestamp: '2026-11-26T23:30:00Z'
+            traceId: f0e1d2c3b4a59687
+            retryAfterSeconds: 20
+    AiQuotaExceeded:
+      description: >
+        Cota gratuita de IA multimodal temporariamente esgotada — pré-visualização preservada para nova
+        tentativa (RFC 9457). Retorna cabeçalho HTTP Retry-After e membros de extensão RFC 9457
+        (analysisId, retryable, retryAfterSeconds) sob additionalProperties: true.
+      headers:
+        Retry-After:
+          description: Segundos sugeridos antes de acionar nova tentativa
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cryptostocks.local/errors/ai-quota-exceeded
+            title: Limite Temporário da IA Gratuita Atingido
+            status: 503
+            detail: A cota gratuita de análise de imagens foi temporariamente atingida. Sua imagem permanece salva na pré-visualização — clique em Tentar novamente em instantes ou alterne para o provedor local Ollama.
+            instance: /api/v1/deep-chart/analyses
+            code: AI_QUOTA_EXCEEDED
+            timestamp: '2026-11-26T23:30:00Z'
+            traceId: 77889900aabbccdd
+            analysisId: 6e4a92d1-2f43-4d9c-9a51-0f9e530e7712
+            retryable: true
+            retryAfterSeconds: 60
+
+  schemas:
+    CurrencyCode:
+      type: string
+      enum: [USD, BRL, EUR]
+
+    MarketType:
+      type: string
+      enum: [CRYPTO, US_STOCK, B3_STOCK, ETF, INDEX]
+
+    DecimalString:
+      type: string
+      format: decimal
+      description: Número decimal exato serializado como string plana (BigDecimal, zero double/float)
+      pattern: '^-?\d+(\.\d+)?$'
+      example: '142.8500'
+
+    DataFreshnessStatus:
+      type: string
+      enum: [FRESH, STALE, PARTIAL, UNAVAILABLE]
+
+    NavigationAvailabilityStatus:
+      type: string
+      enum: [AVAILABLE, FUTURE_EXTENSION]
+
+    NewsCategory:
+      type: string
+      enum: [CRYPTO, STOCKS, MACRO, B3, REGULATION]
+
+    DeepChartMarketHint:
+      type: string
+      enum: [AUTO, CRYPTO, STOCK]
+      default: AUTO
+
+    DeepChartAnalysisStatus:
+      type: string
+      enum:
+        - PROCESSING
+        - COMPLETED
+        - COMPLETED_PARTIAL_NO_SCALE
+        - FAILED_AI_QUOTA
+        - FAILED_PROVIDER
+
+    SocialSourceAvailabilityStatus:
+      type: string
+      enum:
+        - OPERATIONAL
+        - DEGRADED
+        - RATE_LIMITED
+        - UNAVAILABLE_REGIONAL
+        - UNAVAILABLE_PAID_ONLY
+        - DISABLED
+
+    QuoteNavigationTarget:
+      type: object
+      required:
+        - symbol
+        - marketType
+        - requestedCurrency
+        - resolvedCurrency
+        - pairLabel
+        - fallbackToUsdApplied
+        - targetRoute
+      properties:
+        symbol:
+          type: string
+          example: POPCAT
+        marketType:
+          $ref: '#/components/schemas/MarketType'
+        requestedCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        resolvedCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        pairLabel:
+          type: string
+          example: POPCAT/USD
+        fallbackToUsdApplied:
+          type: boolean
+        pairNoticePtBr:
+          type: ['string', 'null']
+          example: 'Par direto em BRL indisponível para POPCAT; exibindo referência padrão em USD.'
+        targetRoute:
+          type: string
+          description: 'Template canônico por MarketType: CRYPTO -> /radar?symbol={symbol}; US_STOCK | ETF | INDEX -> /stocks/ticker/{symbol}; B3_STOCK -> /bubble?market=B3&symbol={symbol}.'
+          example: '/radar?symbol=POPCAT&quote=USD'
+
+    NavigationItem:
+      type: object
+      required:
+        - moduleKey
+        - labelPtBr
+        - routePath
+        - displayOrder
+        - defaultLanding
+        - availabilityStatus
+        - children
+      properties:
+        moduleKey:
+          type: string
+          example: PORTFOLIO
+        labelPtBr:
+          type: string
+          example: Portfólio
+        routePath:
+          type: string
+          example: /portfolio
+        displayOrder:
+          type: integer
+        defaultLanding:
+          type: boolean
+        availabilityStatus:
+          $ref: '#/components/schemas/NavigationAvailabilityStatus'
+        futureNoticePtBr:
+          type: ['string', 'null']
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+
+    PlatformNavigationResponse:
+      type: object
+      required:
+        - defaultLandingRoute
+        - unrestrictedOpenAccess
+        - items
+        - universalNonAdvisoryNotice
+      properties:
+        defaultLandingRoute:
+          type: string
+          const: /portfolio
+        unrestrictedOpenAccess:
+          type: boolean
+          const: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+        universalNonAdvisoryNotice:
+          type: string
+          example: 'Conteúdo estritamente informativo e de apoio à decisão autônoma. Não constitui recomendação de compra, venda ou alocação financeira.'
+
+    GlobalPreferencesResponse:
+      type: object
+      required:
+        - preferredCurrency
+        - lastActiveModule
+        - displayTimezone
+        - updatedAt
+      properties:
+        preferredCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        lastActiveModule:
+          type: string
+          example: PORTFOLIO
+        displayTimezone:
+          type: string
+          example: America/Sao_Paulo
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateGlobalPreferencesRequest:
+      type: object
+      required:
+        - preferredCurrency
+      properties:
+        preferredCurrency:
+          $ref: '#/components/schemas/CurrencyCode'
+        lastActiveModule:
+          type: string
+          enum:
+            - PORTFOLIO
+            - RADAR
+            - STOCKS
+            - BUBBLE
+            - TECHNICAL_ANALYSIS
+            - SOCIAL
+            - DEEP_CHART
+            - MONITOR_ALERTS
+            - NEWS
+            - MONEY_FLOW
+            - TOPO_HUNTER
+        displayTimezone:
+          type: string
+          maxLength: 64
+          pattern: '^[A-Za-z_]+/[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)?$|^UTC$'
+
+    SocialSourceStatusItem:
+      type: object
+      required:
+        - sourceCode
+        - displayName
+        - sourceTier
+        - availabilityStatus
+        - degraded
+      properties:
+        sourceCode:
+          type: string
+          example: X_TWITTER
+        displayName:
+          type: string
+          example: X / Twitter
+        sourceTier:
+          type: string
+          enum: [FREE_PUBLIC, OPTIONAL_FREE_AUTH, RESTRICTED_OR_PAID]
+        availabilityStatus:
+          $ref: '#/components/schemas/SocialSourceAvailabilityStatus'
+        degraded:
+          type: boolean
+        userNoticePtBr:
+          type: ['string', 'null']
+        lastSuccessAt:
+          type: ['string', 'null']
+          format: date-time
+        lastAttemptAt:
+          type: ['string', 'null']
+          format: date-time
+        nextRetryAt:
+          type: ['string', 'null']
+          format: date-time
+
+    SocialSourcesStatusResponse:
+      type: object
+      required:
+        - overallStatus
+        - cadenceMinutes
+        - sources
+        - evaluatedAt
+      properties:
+        overallStatus:
+          $ref: '#/components/schemas/DataFreshnessStatus'
+        cadenceMinutes:
+          type: integer
+          const: 30
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SocialSourceStatusItem'
+        evaluatedAt:
+          type: string
+          format: date-time
+
+    SocialSignalSummary:
+      type: object
+      required:
+        - assetSymbol
+        - assetName
+        - rankPosition
+        - mentionCount
+        - interactionCount
+        - engagementScore
+        - contributingSources
+        - quoteNavigation
+        - snapshotAt
+        - stale
+      properties:
+        assetSymbol:
+          type: string
+          example: POPCAT
+        assetName:
+          type: string
+          example: Popcat
+        rankPosition:
+          type: integer
+          minimum: 1
+        mentionCount:
+          type: integer
+          minimum: 0
+        interactionCount:
+          type: integer
+          format: int64
+          minimum: 0
+        engagementScore:
+          $ref: '#/components/schemas/DecimalString'
+        activityDeltaPct:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        trendingRank:
+          type: ['integer', 'null']
+        contributingSources:
+          type: array
+          items:
+            type: string
+        quoteNavigation:
+          $ref: '#/components/schemas/QuoteNavigationTarget'
+        snapshotAt:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+
+    SocialRankingPageResponse:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - totalElements
+        - totalPages
+        - asOf
+        - stale
+        - dataStatus
+        - currency
+        - sourceStatuses
+        - nonAdvisoryNotice
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SocialSignalSummary'
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: '#/components/schemas/DataFreshnessStatus'
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        sourceStatuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/SocialSourceStatusItem'
+        nonAdvisoryNotice:
+          type: string
+
+    SocialInfluencerItem:
+      type: object
+      required:
+        - sourceNetwork
+        - profileHandle
+        - displayName
+        - profileUrl
+        - followerCount
+        - interactionTotal
+        - mentionCount
+        - relevanceScore
+        - externalLink
+      properties:
+        sourceNetwork:
+          type: string
+          example: BLUESKY_PUBLIC
+        profileHandle:
+          type: string
+          example: '@cryptoanalyst.bsky.social'
+        displayName:
+          type: string
+        profileUrl:
+          type: string
+          format: uri
+          pattern: '^https://'
+        followerCount:
+          type: integer
+          format: int64
+          minimum: 0
+        interactionTotal:
+          type: integer
+          format: int64
+          minimum: 0
+        mentionCount:
+          type: integer
+          minimum: 1
+        relevanceScore:
+          $ref: '#/components/schemas/DecimalString'
+        externalLink:
+          type: boolean
+          const: true
+
+    SocialAssetDetailResponse:
+      type: object
+      required:
+        - signal
+        - influencers
+        - sourceStatuses
+        - nonAdvisoryNotice
+      properties:
+        signal:
+          $ref: '#/components/schemas/SocialSignalSummary'
+        influencers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SocialInfluencerItem'
+        sourceStatuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/SocialSourceStatusItem'
+        nonAdvisoryNotice:
+          type: string
+
+    NewsAssetMention:
+      type: object
+      required:
+        - displayLabel
+        - quoteNavigation
+      properties:
+        displayLabel:
+          type: string
+          example: Nvidia (NVDA)
+        quoteNavigation:
+          $ref: '#/components/schemas/QuoteNavigationTarget'
+
+    NewsItemResponse:
+      type: object
+      required:
+        - id
+        - title
+        - summary
+        - sourceName
+        - sourceHost
+        - canonicalUrl
+        - externalSource
+        - publishedAt
+        - categories
+        - citedAssets
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        summary:
+          type: string
+        sourceName:
+          type: string
+        sourceHost:
+          type: string
+        canonicalUrl:
+          type: string
+          format: uri
+          pattern: '^https://'
+        externalSource:
+          type: boolean
+          const: true
+        publishedAt:
+          type: string
+          format: date-time
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/NewsCategory'
+        citedAssets:
+          type: array
+          items:
+            $ref: '#/components/schemas/NewsAssetMention'
+
+    NewsPageResponse:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - totalElements
+        - totalPages
+        - asOf
+        - stale
+        - dataStatus
+        - currency
+        - nonAdvisoryNotice
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NewsItemResponse'
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: '#/components/schemas/DataFreshnessStatus'
+        staleNoticePtBr:
+          type: ['string', 'null']
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        nonAdvisoryNotice:
+          type: string
+
+    NewsRefreshStatusResponse:
+      type: object
+      required:
+        - refreshed
+        - newlyIngestedCount
+        - asOf
+        - stale
+        - messagePtBr
+      properties:
+        refreshed:
+          type: boolean
+        newlyIngestedCount:
+          type: integer
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        messagePtBr:
+          type: string
+
+    ObservedPatternItem:
+      type: object
+      required: [name, description, confidenceLabel]
+      properties:
+        name:
+          type: string
+          example: Triângulo Ascendente
+        description:
+          type: string
+        confidenceLabel:
+          type: string
+          enum: [ALTA, MEDIA, BAIXA]
+
+    PriceRegionItem:
+      type: object
+      required: [priceLow, priceHigh, note]
+      properties:
+        priceLow:
+          $ref: '#/components/schemas/DecimalString'
+        priceHigh:
+          $ref: '#/components/schemas/DecimalString'
+        note:
+          type: string
+
+    DeepChartAnalysisResponse:
+      type: object
+      required:
+        - id
+        - status
+        - previewImageUrl
+        - sanitizedMimeType
+        - sanitizedSizeBytes
+        - imageWidth
+        - imageHeight
+        - marketHint
+        - priceScaleDetected
+        - observedPatterns
+        - supportRegions
+        - resistanceRegions
+        - nonAdvisoryDisclaimer
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/DeepChartAnalysisStatus'
+        previewImageUrl:
+          type: string
+          example: /api/v1/deep-chart/analyses/6e4a92d1-2f43-4d9c-9a51-0f9e530e7712/image
+        sanitizedMimeType:
+          type: string
+          enum: [image/png, image/jpeg]
+        sanitizedSizeBytes:
+          type: integer
+          format: int64
+          maximum: 10485760
+        imageWidth:
+          type: integer
+          minimum: 100
+          maximum: 2048
+        imageHeight:
+          type: integer
+          minimum: 100
+          maximum: 2048
+        marketHint:
+          $ref: '#/components/schemas/DeepChartMarketHint'
+        detectedSymbol:
+          type: ['string', 'null']
+        detectedTimeframe:
+          type: ['string', 'null']
+        priceScaleDetected:
+          type: boolean
+        predominantTrend:
+          type: ['string', 'null']
+          enum: [BULLISH, BEARISH, SIDEWAYS, INCONCLUSIVE, null]
+        observedPatterns:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObservedPatternItem'
+        supportRegions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PriceRegionItem'
+        resistanceRegions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PriceRegionItem'
+        technicalSummary:
+          type: ['string', 'null']
+        partialScaleNotice:
+          type: ['string', 'null']
+        retryable:
+          type: boolean
+        nonAdvisoryDisclaimer:
+          type: string
+        aiProviderUsed:
+          type: ['string', 'null']
+          enum: [GEMINI_FREE, OLLAMA_LOCAL, null]
+        aiModelUsed:
+          type: ['string', 'null']
+        processingDurationMs:
+          type: ['integer', 'null']
+        createdAt:
+          type: string
+          format: date-time
+
+    DeepChartHistoryPageResponse:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - totalElements
+        - totalPages
+        - acceptedFormats
+        - maxFileSizeBytes
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeepChartAnalysisResponse'
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+        acceptedFormats:
+          type: array
+          items:
+            type: string
+            enum: [image/png, image/jpeg, image/webp]
+        maxFileSizeBytes:
+          type: integer
+          const: 10485760
+
+    FieldViolation:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        rejectedValue:
+          type: ['string', 'null']
+          description: Valor rejeitado sanitizado/truncado quando seguro para diagnóstico (nunca segredos ou payloads binários)
+
+    ProblemDetail:
+      type: object
+      description: >
+        Contrato canônico de erro RFC 9457 da plataforma com exatamente 9 propriedades base e
+        additionalProperties: true para membros de extensão RFC 9457 específicos de operação
+        (como analysisId, retryable e retryAfterSeconds em respostas 429/503, combinados ao
+        cabeçalho HTTP Retry-After).
+      required: [type, title, status, detail, code, timestamp, traceId]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - RESOURCE_NOT_FOUND
+            - BUSINESS_RULE_VIOLATION
+            - RATE_LIMIT_EXCEEDED
+            - PAYLOAD_TOO_LARGE
+            - UNSUPPORTED_MEDIA_TYPE
+            - INVALID_IMAGE_CONTENT
+            - AI_QUOTA_EXCEEDED
+            - UPSTREAM_UNAVAILABLE
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldViolation'

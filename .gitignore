@@ -1,0 +1,50 @@
+# Secrets & Environment (Constitution G4 - NEVER commit secrets)
+.env
+.env.*
+!.env.example
+infra/.env
+infra/.env.*
+!infra/.env.example
+*.pem
+*.key
+*.p12
+*.jks
+
+# Java / Maven (backend)
+backend/target/
+**/target/
+*.class
+*.log
+hs_err_pid*
+replay_pid*
+
+# Node / Vite / TypeScript (frontend)
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/.vite/
+frontend/coverage/
+*.local
+*.tsbuildinfo
+
+# Runtime storage & uploads (e.g. Deep Chart local images)
+storage/
+uploads/
+tmp/
+
+# IDE & Editors
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/*
+!.vscode/extensions.json
+.classpath
+.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

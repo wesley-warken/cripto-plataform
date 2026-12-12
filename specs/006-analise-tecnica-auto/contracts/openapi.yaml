@@ -1,0 +1,1059 @@
+openapi: 3.1.0
+info:
+  title: Crypto & Stocks Unified Platform — Technical Analysis API (006)
+  version: 1.0.0
+  description: |
+    Contrato OpenAPI 3.1 do módulo `com.cryptostocks.technicalanalysis` (`006-analise-tecnica-auto`).
+    Fornece consulta exclusivamente ao lote diário determinístico válido mais recente (gerado às 07:00 BRT
+    para Top 250 Cripto 24/7 e Top 200 Ações Americanas em dias úteis EUA), filtragem multicoluna em
+    lógica AND entre colunas e OR dentro de `Estágio do Padrão`, dados gráficos anotados desacoplados
+    para TradingView Lightweight Charts 5.3 e geração sob demanda de comentário técnico em PT-BR com
+    cache diário por lote e fallback determinístico automático.
+
+    **Postura Não-Consultiva**: Todas as respostas têm caráter estritamente informativo e de apoio à
+    decisão autônoma, sem recomendação de compra ou venda.
+
+    **Precisão Financeira**: Todos os preços, médias móveis, níveis de `Regiões Importantes` e
+    probabilidades percentuais são serializados como strings decimais exatas (sem notação científica e
+    sem ponto flutuante binário).
+servers:
+  - url: http://localhost:8080
+    description: Ambiente local de desenvolvimento (Spring Boot 4.1.3)
+security: [] # Fase 1: acesso aberto sem login via owner_id padrão + RLS; pronto para ativação de bearerAuth na Fase 2
+tags:
+  - name: Batches
+    description: Metadados do lote diário válido mais recente por mercado
+  - name: Analyses
+    description: Listagem filtrável, visualização detalhada, gráfico anotado e comentário técnico sob demanda
+
+paths:
+  /api/v1/technical-analysis/batches/latest:
+    get:
+      tags: [Batches]
+      operationId: getLatestPublishedBatches
+      summary: Consulta metadados do último lote diário publicado por mercado
+      description: |
+        Retorna exclusivamente o lote `PUBLISHED` mais recente de cada mercado (`CRYPTO` e `US_STOCKS`),
+        ou apenas o mercado solicitado via query param `market`. Nunca expõe lotes `PROCESSING`,
+        `SUPERSEDED` ou `FAILED`, garantindo visibilidade integral do último lote válido antes das
+        07:00 BRT e em fins de semana/feriados nos EUA.
+      parameters:
+        - name: market
+          in: query
+          required: false
+          description: Filtra opcionalmente para um único mercado.
+          schema:
+            $ref: '#/components/schemas/TechnicalAnalysisMarket'
+      responses:
+        '200':
+          description: Metadados do(s) lote(s) publicado(s) mais recente(s)
+          headers:
+            X-Content-Type-Options:
+              $ref: '#/components/headers/XContentTypeOptions'
+            X-Frame-Options:
+              $ref: '#/components/headers/XFrameOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestBatchesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/technical-analysis/analyses:
+    get:
+      tags: [Analyses]
+      operationId: listLatestTechnicalAnalyses
+      summary: Lista análises do lote diário vigente com filtragem multicoluna combinável
+      description: |
+        Retorna as análises do lote diário `PUBLISHED` mais recente para o mercado obrigatório (`CRYPTO`
+        ou `US_STOCKS`), garantindo isolamento estrito entre abas (`FR-001`).
+
+        **Semântica de filtros (`FR-008`–`FR-010`)**:
+        - Lógica **E (AND)** entre `sentiment`, `pattern`, `stages` e `query`;
+        - Lógica **OU (OR)** entre múltiplos valores informados em `stages` (ex.: `stages=EMERGENTE&stages=ROMPIMENTO&stages=RETESTE`);
+        - Busca `query` por correspondência parcial insensível a maiúsculas/minúsculas em `ticker` ou `assetName`;
+        - Combinações sem correspondência (inclusive `pattern=NENHUM` combinado com `stages` não vazio) retornam `200 OK` com `items: []` e `totalElements: 0`.
+      parameters:
+        - name: market
+          in: query
+          required: true
+          description: Mercado obrigatório da aba ativa (`CRYPTO` ou `US_STOCKS`).
+          schema:
+            $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        - name: sentiment
+          in: query
+          required: false
+          description: Filtro opcional por sentimento técnico.
+          schema:
+            $ref: '#/components/schemas/Sentiment'
+        - name: pattern
+          in: query
+          required: false
+          description: Filtro opcional por padrão gráfico (inclui `NENHUM`).
+          schema:
+            $ref: '#/components/schemas/ChartPatternCode'
+        - name: stages
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: |
+            Seleção múltipla de estágios avaliada em lógica OU (OR) internamente e combinada em lógica E (AND) com os demais filtros.
+          schema:
+            type: array
+            maxItems: 4
+            uniqueItems: true
+            items:
+              $ref: '#/components/schemas/PatternStage'
+        - name: query
+          in: query
+          required: false
+          description: Busca textual parcial (case-insensitive) por nome ou ticker do ativo.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 60
+            pattern: '^[\p{L}\p{N} ._\-/&]+$'
+        - name: sort
+          in: query
+          required: false
+          description: Ordenação validada por allowlist estrita de enum.
+          schema:
+            $ref: '#/components/schemas/AnalysisSortField'
+            default: RANK_ASC
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 250
+            default: 50
+      responses:
+        '200':
+          description: Página de análises técnicas filtradas do lote publicado mais recente
+          headers:
+            X-Content-Type-Options:
+              $ref: '#/components/headers/XContentTypeOptions'
+            X-Frame-Options:
+              $ref: '#/components/headers/XFrameOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysesPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/technical-analysis/analyses/{analysisId}:
+    get:
+      tags: [Analyses]
+      operationId: getTechnicalAnalysisDetail
+      summary: Obtém os detalhes estruturados de `Ver análise` (painel direito, metadados e Regiões Importantes)
+      description: |
+        Retorna os metadados completos da análise, fundamentos de sentimento e estágio, painel
+        `Regiões Importantes`, resumo de geometria, estado do comentário em cache (se já gerado para o
+        lote vigente) e aviso obrigatório de postura não-consultiva.
+
+        Por padrão (`includeChart=false`), os candles OHLCV do gráfico são carregados de forma
+        independente via `GET /analyses/{analysisId}/chart`, garantindo que falhas no gráfico nunca
+        bloqueiem a leitura do painel direito (`FR-016`).
+      parameters:
+        - $ref: '#/components/parameters/AnalysisIdParam'
+        - name: includeChart
+          in: query
+          required: false
+          description: Quando `true`, inclui opcionalmente o bloco de dados gráficos inline (se disponível).
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Detalhe estruturado da análise técnica
+          headers:
+            X-Content-Type-Options:
+              $ref: '#/components/headers/XContentTypeOptions'
+            X-Frame-Options:
+              $ref: '#/components/headers/XFrameOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisDetailResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+  /api/v1/technical-analysis/analyses/{analysisId}/chart:
+    get:
+      tags: [Analyses]
+      operationId: getTechnicalAnalysisChart
+      summary: Obtém dados do gráfico anotado (OHLCV diário, SMA 20/50, S/R e geometria do padrão)
+      description: |
+        Endpoint dedicado e desacoplado para o painel esquerdo de `Ver análise` (TradingView
+        Lightweight Charts 5.3) e expansão em tela cheia. Permite retry independente no painel esquerdo
+        preservando integralmente comentário técnico e `Regiões Importantes` no painel direito em caso
+        de falha pontual (`FR-016`).
+      parameters:
+        - $ref: '#/components/parameters/AnalysisIdParam'
+      responses:
+        '200':
+          description: Série diária OHLCV e anotações geométricas/S&R do ativo
+          headers:
+            X-Content-Type-Options:
+              $ref: '#/components/headers/XContentTypeOptions'
+            X-Frame-Options:
+              $ref: '#/components/headers/XFrameOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisChartResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailableProblem'
+
+  /api/v1/technical-analysis/analyses/{analysisId}/commentary:
+    post:
+      tags: [Analyses]
+      operationId: getOrGenerateTechnicalCommentary
+      summary: Obtém do cache do lote ou gera sob demanda o comentário técnico em PT-BR
+      description: |
+        Retorna imediatamente o comentário técnico em PT-BR se já estiver em cache em
+        `ta_asset_analysis` para o lote vigente. Em cache-miss, invoca `AiAnalysisPort` (`Gemini Free`
+        ou `Ollama Local`) fora de transação de banco, valida estritamente contra o guardrail
+        não-consultivo e anti-XSS, aciona automaticamente o gerador determinístico estruturado em caso
+        de limite de cota/erro/violação e persiste o resultado em cache até o próximo lote diário.
+
+        Requisições de geração em cache-miss são protegidas por **Bucket4j** (`3 req/min` e `15 req/hora`).
+      parameters:
+        - $ref: '#/components/parameters/AnalysisIdParam'
+      responses:
+        '200':
+          description: Comentário técnico em PT-BR pronto (de cache, IA ou fallback determinístico)
+          headers:
+            X-Content-Type-Options:
+              $ref: '#/components/headers/XContentTypeOptions'
+            X-Frame-Options:
+              $ref: '#/components/headers/XFrameOptions'
+            Referrer-Policy:
+              $ref: '#/components/headers/ReferrerPolicy'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentaryResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '429':
+          $ref: '#/components/responses/RateLimitProblem'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Prontidão para Fase 2 (autenticação JWT/OAuth2/OIDC). Na Fase 1, o acesso permanece aberto
+        (`security: []`) com titular padrão propagado por `OwnerContextPort` (`ScopedValue<UUID>`) e
+        isolamento PostgreSQL RLS. Na Fase 2, o token Bearer substitui o `owner_id` padrão sem quebra
+        de contrato REST.
+
+  parameters:
+    AnalysisIdParam:
+      name: analysisId
+      in: path
+      required: true
+      description: Identificador UUID da análise técnica no lote vigente.
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    XContentTypeOptions:
+      description: Proteção anti-MIME sniffing (OWASP ASVS)
+      schema:
+        type: string
+        enum: ['nosniff']
+    XFrameOptions:
+      description: Proteção anti-Clickjacking (OWASP ASVS)
+      schema:
+        type: string
+        enum: ['DENY']
+    ReferrerPolicy:
+      description: Política estrita de referrer
+      schema:
+        type: string
+        enum: ['no-referrer']
+    RetryAfter:
+      description: Segundos sugeridos antes de nova tentativa após rate limit
+      schema:
+        type: integer
+        minimum: 1
+
+  schemas:
+    TechnicalAnalysisMarket:
+      type: string
+      enum: [CRYPTO, US_STOCKS]
+      description: Escopo de mercado do módulo 006 (distinto de `shared.domain.MarketType`).
+
+    Sentiment:
+      type: string
+      enum: [BULLISH, NEUTRO, BEARISH]
+
+    ChartPatternCode:
+      type: string
+      enum:
+        - NENHUM
+        - CANAL_DE_ALTA
+        - CANAL_DE_BAIXA
+        - FUNDO_DUPLO
+        - TOPO_DUPLO
+        - TRIANGULO_ASCENDENTE
+        - TRIANGULO_DESCENDENTE
+        - TRIANGULO_SIMETRICO
+        - OCO
+        - OCOI
+        - BANDEIRA_DE_ALTA
+        - BANDEIRA_DE_BAIXA
+
+    PatternStage:
+      type: string
+      enum: [EMERGENTE, ROMPIMENTO, RETESTE, HISTORICO]
+
+    KeyRegionType:
+      type: string
+      enum: [SUPORTE, RESISTENCIA]
+
+    CommentarySource:
+      type: string
+      enum: [AI_GEMINI, AI_OLLAMA, DETERMINISTIC_FALLBACK]
+
+    CommentaryStatus:
+      type: string
+      enum: [READY, PENDING]
+
+    AnalysisSortField:
+      type: string
+      enum:
+        - RANK_ASC
+        - TICKER_ASC
+        - TICKER_DESC
+        - PROBABILITY_DESC
+        - PROBABILITY_ASC
+        - SENTIMENT_ASC
+        - STAGE_ASC
+
+    DataFreshnessStatus:
+      type: string
+      enum: [FRESH, PREVIOUS_VALID_BATCH, NON_TRADING_DAY_PRESERVED]
+
+    DecimalString:
+      type: string
+      format: decimal
+      pattern: '^-?\d+(\.\d+)?$'
+      description: Número decimal exato serializado como string (sem notação científica e sem ponto flutuante binário; precisão BigDecimal até 8 casas decimais).
+      example: '94250.50000000'
+
+    PatternFacet:
+      type: object
+      required: [code, label, count]
+      properties:
+        code:
+          $ref: '#/components/schemas/ChartPatternCode'
+        label:
+          type: string
+          example: 'Canal de Alta'
+        count:
+          type: integer
+          minimum: 0
+          example: 24
+
+    BatchSummaryDto:
+      type: object
+      required:
+        - batchId
+        - market
+        - analysisDate
+        - sourceOhlcvCloseDate
+        - analyzedCount
+        - publishedAt
+        - dataStatus
+        - stale
+        - currency
+        - availablePatterns
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        market:
+          $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        analysisDate:
+          type: string
+          format: date
+          description: Data civil BRT exibida em `Data da Análise`.
+          example: '2026-11-26'
+        sourceOhlcvCloseDate:
+          type: string
+          format: date
+          description: Data do último fechamento diário OHLCV utilizado no lote.
+          example: '2026-11-25'
+        analyzedCount:
+          type: integer
+          minimum: 1
+          example: 250
+        publishedAt:
+          type: string
+          format: date-time
+          description: Instante UTC de publicação atômica do lote.
+        nextScheduledRunAt:
+          type: string
+          format: date-time
+          description: Próxima janela programada (07:00 BRT em UTC).
+        dataStatus:
+          $ref: '#/components/schemas/DataFreshnessStatus'
+        statusNotice:
+          type: [string, 'null']
+          description: Aviso contextual em PT-BR quando exibindo último lote válido antes das 07:00 ou em dia sem pregão EUA.
+          example: 'Exibindo o último lote válido de dia útil nos EUA (25/11/2026).'
+        stale:
+          type: boolean
+        currency:
+          type: string
+          enum: [USD]
+        availablePatterns:
+          type: array
+          description: Facetas de padrões disponíveis no lote ativo (inclui sempre `NENHUM` quando presente).
+          items:
+            $ref: '#/components/schemas/PatternFacet'
+
+    LatestBatchesResponse:
+      type: object
+      required: [batches, asOf, nonAdvisoryDisclaimer]
+      properties:
+        batches:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchSummaryDto'
+        asOf:
+          type: string
+          format: date-time
+        nonAdvisoryDisclaimer:
+          type: string
+          example: 'Aviso informativo: esta análise técnica automatizada tem caráter estritamente informativo e de apoio à decisão para que você tire suas próprias conclusões. Não constitui indicação ou recomendação de compra ou venda.'
+
+    AssetAnalysisRowDto:
+      type: object
+      required:
+        - id
+        - market
+        - universeRank
+        - ticker
+        - assetName
+        - referencePrice
+        - currency
+        - sentiment
+        - sentimentLabel
+        - sentimentRationale
+        - patternCode
+        - patternLabel
+        - patternProbability
+        - patternStage
+        - patternStageLabel
+        - stageRationale
+        - analysisDate
+      properties:
+        id:
+          type: string
+          format: uuid
+        market:
+          $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        universeRank:
+          type: integer
+          minimum: 1
+          example: 1
+        ticker:
+          type: string
+          example: 'BTC'
+        assetName:
+          type: string
+          example: 'Bitcoin'
+        referencePrice:
+          $ref: '#/components/schemas/DecimalString'
+        currency:
+          type: string
+          enum: [USD]
+        sentiment:
+          $ref: '#/components/schemas/Sentiment'
+        sentimentLabel:
+          type: string
+          enum: [Bullish, Neutro, Bearish]
+        sentimentRationale:
+          type: string
+          description: Texto explicativo determinístico exibido no tooltip de Sentimento (`FR-006`).
+        patternCode:
+          $ref: '#/components/schemas/ChartPatternCode'
+        patternLabel:
+          type: string
+          example: 'Canal de Alta'
+        patternProbability:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+          description: Probabilidade percentual (`55.00`–`92.00`) quando há padrão; `null` quando `patternCode == NENHUM`.
+        patternStage:
+          oneOf:
+            - $ref: '#/components/schemas/PatternStage'
+            - type: 'null'
+          description: Estágio do padrão; `null` quando `patternCode == NENHUM`.
+        patternStageLabel:
+          type: string
+          description: Rótulo visível (`Emergente`, `Rompimento`, `Reteste`, `Histórico` ou `—` quando `NENHUM`).
+          example: 'Reteste'
+        stageRationale:
+          type: [string, 'null']
+          description: Texto explicativo exibido no tooltip de Estágio do Padrão (`FR-007`); `null` quando `NENHUM`.
+        analysisDate:
+          type: string
+          format: date
+
+    AppliedFiltersDto:
+      type: object
+      required: [market, stages, sort]
+      properties:
+        market:
+          $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        sentiment:
+          oneOf:
+            - $ref: '#/components/schemas/Sentiment'
+            - type: 'null'
+        pattern:
+          oneOf:
+            - $ref: '#/components/schemas/ChartPatternCode'
+            - type: 'null'
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PatternStage'
+        query:
+          type: [string, 'null']
+        sort:
+          $ref: '#/components/schemas/AnalysisSortField'
+
+    AnalysesPageResponse:
+      type: object
+      required:
+        - batchId
+        - market
+        - analysisDate
+        - publishedAt
+        - items
+        - page
+        - size
+        - totalElements
+        - totalInBatch
+        - totalPages
+        - appliedFilters
+        - availablePatterns
+        - asOf
+        - stale
+        - dataStatus
+        - currency
+        - nonAdvisoryDisclaimer
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        market:
+          $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        analysisDate:
+          type: string
+          format: date
+        publishedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetAnalysisRowDto'
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+        totalElements:
+          type: integer
+          minimum: 0
+          description: Total de análises correspondentes aos filtros combinados ativos.
+        totalInBatch:
+          type: integer
+          minimum: 0
+          description: Total de análises existentes no lote ativo sem filtros.
+        totalPages:
+          type: integer
+          minimum: 0
+        appliedFilters:
+          $ref: '#/components/schemas/AppliedFiltersDto'
+        availablePatterns:
+          type: array
+          items:
+            $ref: '#/components/schemas/PatternFacet'
+        asOf:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+        dataStatus:
+          $ref: '#/components/schemas/DataFreshnessStatus'
+        statusNotice:
+          type: [string, 'null']
+        currency:
+          type: string
+          enum: [USD]
+        nonAdvisoryDisclaimer:
+          type: string
+
+    KeyRegionDto:
+      type: object
+      required: [id, regionType, regionTypeLabel, priceLevel, label, touchCount, displayOrder]
+      properties:
+        id:
+          type: string
+          format: uuid
+        regionType:
+          $ref: '#/components/schemas/KeyRegionType'
+        regionTypeLabel:
+          type: string
+          enum: [Suporte, Resistência]
+        priceLevel:
+          $ref: '#/components/schemas/DecimalString'
+        label:
+          type: string
+          example: 'Suporte 1'
+        contextualRole:
+          type: [string, 'null']
+          example: 'Antiga resistência convertida em suporte'
+        touchCount:
+          type: integer
+          minimum: 1
+        displayOrder:
+          type: integer
+          minimum: 1
+
+    CommentaryBlockDto:
+      type: object
+      required: [status, cachedForBatch]
+      properties:
+        status:
+          $ref: '#/components/schemas/CommentaryStatus'
+        text:
+          type: [string, 'null']
+          description: Comentário técnico escrito em PT-BR (nunca contém recomendações imperativas de compra/venda).
+        source:
+          oneOf:
+            - $ref: '#/components/schemas/CommentarySource'
+            - type: 'null'
+        generatedAt:
+          type: [string, 'null']
+          format: date-time
+        cachedForBatch:
+          type: boolean
+
+    CommentaryResponse:
+      type: object
+      required: [analysisId, batchId, text, source, generatedAt, cacheHit, nonAdvisoryDisclaimer]
+      properties:
+        analysisId:
+          type: string
+          format: uuid
+        batchId:
+          type: string
+          format: uuid
+        text:
+          type: string
+        source:
+          $ref: '#/components/schemas/CommentarySource'
+        generatedAt:
+          type: string
+          format: date-time
+        cacheHit:
+          type: boolean
+        nonAdvisoryDisclaimer:
+          type: string
+
+    OhlcvCandleDto:
+      type: object
+      required: [date, open, high, low, close, volume]
+      properties:
+        date:
+          type: string
+          format: date
+        open:
+          $ref: '#/components/schemas/DecimalString'
+        high:
+          $ref: '#/components/schemas/DecimalString'
+        low:
+          $ref: '#/components/schemas/DecimalString'
+        close:
+          $ref: '#/components/schemas/DecimalString'
+        volume:
+          $ref: '#/components/schemas/DecimalString'
+
+    TimeValuePointDto:
+      type: object
+      required: [date, value]
+      properties:
+        date:
+          type: string
+          format: date
+        value:
+          $ref: '#/components/schemas/DecimalString'
+
+    GeometryLineDto:
+      type: object
+      required: [role, style, startDate, startPrice, endDate, endPrice]
+      properties:
+        role:
+          type: string
+          enum: [UPPER_TRENDLINE, LOWER_TRENDLINE, NECKLINE, FLAGPOLE, TARGET_REFERENCE]
+        style:
+          type: string
+          enum: [SOLID, DASHED]
+        startDate:
+          type: string
+          format: date
+        startPrice:
+          $ref: '#/components/schemas/DecimalString'
+        endDate:
+          type: string
+          format: date
+        endPrice:
+          $ref: '#/components/schemas/DecimalString'
+
+    GeometryPivotDto:
+      type: object
+      required: [date, price, kind]
+      properties:
+        date:
+          type: string
+          format: date
+        price:
+          $ref: '#/components/schemas/DecimalString'
+        kind:
+          type: string
+          enum: [SWING_HIGH, SWING_LOW]
+
+    PatternGeometryDto:
+      type: object
+      required: [code, label, stage, lines, pivots, fillPolygon]
+      properties:
+        code:
+          $ref: '#/components/schemas/ChartPatternCode'
+        label:
+          type: string
+        stage:
+          $ref: '#/components/schemas/PatternStage'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/GeometryLineDto'
+        pivots:
+          type: array
+          items:
+            $ref: '#/components/schemas/GeometryPivotDto'
+        fillPolygon:
+          type: boolean
+
+    ChartMarkerDto:
+      type: object
+      required: [date, price, type, label]
+      properties:
+        date:
+          type: string
+          format: date
+        price:
+          $ref: '#/components/schemas/DecimalString'
+        type:
+          type: string
+          enum: [BREAKOUT, RETEST]
+        label:
+          type: string
+
+    ChartGeometryEnvelopeDto:
+      type: object
+      required: [schemaVersion, pattern, markers]
+      properties:
+        schemaVersion:
+          type: integer
+          const: 1
+        pattern:
+          oneOf:
+            - $ref: '#/components/schemas/PatternGeometryDto'
+            - type: 'null'
+        markers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChartMarkerDto'
+
+    AnalysisChartResponse:
+      type: object
+      required:
+        - analysisId
+        - ticker
+        - assetName
+        - market
+        - currency
+        - timeframe
+        - candles
+        - sma20Series
+        - sma50Series
+        - keyRegions
+        - chartGeometry
+        - asOf
+      properties:
+        analysisId:
+          type: string
+          format: uuid
+        ticker:
+          type: string
+        assetName:
+          type: string
+        market:
+          $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        currency:
+          type: string
+          enum: [USD]
+        timeframe:
+          type: string
+          enum: ['1d']
+        candles:
+          type: array
+          items:
+            $ref: '#/components/schemas/OhlcvCandleDto'
+        sma20Series:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeValuePointDto'
+        sma50Series:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeValuePointDto'
+        keyRegions:
+          type: array
+          items:
+            $ref: '#/components/schemas/KeyRegionDto'
+        chartGeometry:
+          $ref: '#/components/schemas/ChartGeometryEnvelopeDto'
+        asOf:
+          type: string
+          format: date-time
+
+    AnalysisDetailResponse:
+      type: object
+      required:
+        - id
+        - batchId
+        - market
+        - universeRank
+        - ticker
+        - assetName
+        - referencePrice
+        - currency
+        - analysisDate
+        - publishedAt
+        - sentiment
+        - sentimentLabel
+        - sentimentRationale
+        - patternCode
+        - patternLabel
+        - patternProbability
+        - patternStage
+        - patternStageLabel
+        - stageRationale
+        - keyRegions
+        - chartGeometry
+        - commentary
+        - nonAdvisoryDisclaimer
+      properties:
+        id:
+          type: string
+          format: uuid
+        batchId:
+          type: string
+          format: uuid
+        market:
+          $ref: '#/components/schemas/TechnicalAnalysisMarket'
+        universeRank:
+          type: integer
+        ticker:
+          type: string
+        assetName:
+          type: string
+        referencePrice:
+          $ref: '#/components/schemas/DecimalString'
+        sma20:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        sma50:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        currency:
+          type: string
+          enum: [USD]
+        analysisDate:
+          type: string
+          format: date
+        publishedAt:
+          type: string
+          format: date-time
+        sentiment:
+          $ref: '#/components/schemas/Sentiment'
+        sentimentLabel:
+          type: string
+          enum: [Bullish, Neutro, Bearish]
+        sentimentRationale:
+          type: string
+        patternCode:
+          $ref: '#/components/schemas/ChartPatternCode'
+        patternLabel:
+          type: string
+        patternProbability:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalString'
+            - type: 'null'
+        patternStage:
+          oneOf:
+            - $ref: '#/components/schemas/PatternStage'
+            - type: 'null'
+        patternStageLabel:
+          type: string
+        stageRationale:
+          type: [string, 'null']
+        keyRegions:
+          type: array
+          items:
+            $ref: '#/components/schemas/KeyRegionDto'
+        chartGeometry:
+          $ref: '#/components/schemas/ChartGeometryEnvelopeDto'
+        commentary:
+          $ref: '#/components/schemas/CommentaryBlockDto'
+        chart:
+          oneOf:
+            - $ref: '#/components/schemas/AnalysisChartResponse'
+            - type: 'null'
+          description: Preenchido apenas quando `includeChart=true` e a série OHLCV estiver disponível.
+        nonAdvisoryDisclaimer:
+          type: string
+
+    FieldViolation:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: Nome do campo ou parâmetro rejeitado.
+        message:
+          type: string
+          description: Mensagem explicativa de validação.
+        rejectedValue:
+          type: [string, 'null']
+          description: Representação textual sanitizada do valor rejeitado (opcional; nunca expõe segredos).
+
+    ProblemDetail:
+      type: object
+      description: Contrato padronizado de erros RFC 9457 (sem stack traces ou detalhes internos).
+      additionalProperties: true
+      required: [type, title, status, detail, code, timestamp, traceId]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: 'https://cryptostocks.local/errors/validation-failed'
+        title:
+          type: string
+          example: 'Validation Failed'
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+          example: 'Um ou mais parâmetros informados são inválidos.'
+        instance:
+          type: string
+          example: '/api/v1/technical-analysis/analyses'
+        code:
+          type: string
+          description: "Código de erro estável da aplicação (ex.: BAD_REQUEST, VALIDATION_ERROR, RESOURCE_NOT_FOUND, RATE_LIMIT_EXCEEDED, UPSTREAM_UNAVAILABLE)."
+          example: 'VALIDATION_ERROR'
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+          description: Identificador de correlação distribuída para diagnóstico seguro em logs.
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldViolation'
+
+  responses:
+    BadRequestProblem:
+      description: Parâmetro de requisição malformado ou enum inválido
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ValidationProblem:
+      description: Falha de validação de entrada (`@Valid`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFoundProblem:
+      description: Análise técnica não encontrada
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RateLimitProblem:
+      description: Limite de taxa excedido (Bucket4j)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    UpstreamUnavailableProblem:
+      description: Série gráfica OHLCV temporariamente indisponível
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
