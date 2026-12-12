@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration scan="false">
+    <conversionRule conversionWord="redactedMsg"
+                    class="com.cryptostocks.shared.adapter.security.SecretRedactingConverter"/>
+
+    <appender name="ECS_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>{"@timestamp":"%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX,UTC}","ecs.version":"8.11","log.level":"%level","service.name":"bitkryn-backend","process.thread.name":"%replace(%thread){'[\r\n\"\\]',' '}","log.logger":"%replace(%logger{60}){'[\r\n\"\\]',' '}","trace.id":"%X{traceId:-}","http.request.id":"%X{requestId:-}","message":"%redactedMsg"}%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="ECS_CONSOLE"/>
+    </root>
+</configuration>
