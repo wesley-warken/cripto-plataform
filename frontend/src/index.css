@@ -1,0 +1,274 @@
+@import "tailwindcss";
+@import "./shared/motion/index.css";
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-action: var(--action);
+  --color-action-strong: var(--action-strong);
+  --color-action-hover: var(--action-hover);
+  --color-action-tint: var(--action-tint);
+  --color-action-ink: var(--action-ink);
+  --color-info: var(--accent-info);
+  --color-info-text: var(--accent-info-text);
+  --color-info-tint: var(--accent-info-tint);
+  --color-up: var(--sem-up);
+  --color-down: var(--sem-down);
+  --color-down-text: var(--sem-down-text);
+  --color-warn: var(--sem-warn);
+
+  /* Precision FinTech radius scale (data-radius="precision") */
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-overlay: 12px;
+  --radius-pill: 9999px;
+}
+
+:root {
+  color-scheme: dark;
+  /* Palette: Obsidian Precision & Krypton Emerald */
+  --bg-canvas: #090c12;
+  --bg-surface: #10151f;
+  --bg-elevated: #161e2b;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --action: #10b981;
+  --action-strong: #10b981;
+  --action-hover: #34d399;
+  --action-tint: rgba(16, 185, 129, 0.14);
+  --action-ink: #04120c;
+  --accent-info: #38bdf8;
+  --accent-info-text: #38bdf8;
+  --accent-info-tint: rgba(56, 189, 248, 0.12);
+  --sem-up: #10b981;
+  --sem-down: #f43f5e;
+  --sem-down-text: #fb7185;
+  --sem-warn: #f59e0b;
+
+  /* transitions.dev (_root.css) verified motion scale */
+  --duration-stagger: 40ms;
+  --duration-micro: 80ms;
+  --duration-quick: 150ms;
+  --duration-fast: 250ms;
+  --duration-medium: 350ms;
+  --duration-slow: 400ms;
+  --duration-very-slow: 500ms;
+
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: ease-in-out;
+  --ease-out: ease-out;
+  --ease-linear: linear;
+  --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+
+  --scale-large: 0.96;
+  --scale-medium: 0.97;
+  --scale-small: 0.98;
+  --distance-micro: 4px;
+  --distance-small: 6px;
+  --distance-base: 8px;
+  --distance-medium: 12px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  /* Palette: Porcelain & Emerald */
+  --bg-canvas: #f8fafc;
+  --bg-surface: #f1f5f9;
+  --bg-elevated: #ffffff;
+  --line: rgba(15, 23, 42, 0.09);
+  --line-strong: rgba(15, 23, 42, 0.18);
+  --edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink: #0f172a;
+  --muted: #475569;
+  --action: #059669;
+  --action-strong: #047857;
+  --action-hover: #065f46;
+  --action-tint: rgba(5, 150, 105, 0.08);
+  --action-ink: #ffffff;
+  --accent-info: #0284c7;
+  --accent-info-text: #0369a1;
+  --accent-info-tint: rgba(2, 132, 199, 0.1);
+  --sem-up: #047857;
+  --sem-down: #e11d48;
+  --sem-down-text: #be123c;
+  --sem-warn: #b45309;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--ink);
+    font-size: 16px;
+    scroll-padding-top: 72px;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--bg-canvas);
+    color: var(--ink);
+    overflow-x: clip;
+  }
+}
+
+/* Native browser surfaces (impeccable craft-floor) */
+* {
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+::selection {
+  background: var(--action-strong);
+  color: var(--action-ink);
+}
+
+input,
+textarea {
+  caret-color: var(--action);
+}
+
+a {
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+/* Layout & controls */
+.wrap {
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: 16px;
+}
+
+@media (min-width: 640px) {
+  .wrap {
+    padding-inline: 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .wrap {
+    padding-inline: 32px;
+  }
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 60;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  background: var(--action-strong);
+  color: var(--action-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  transform: translateY(-200%);
+  transition: transform var(--duration-quick) var(--ease-smooth-out);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+.panel-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--edge-highlight);
+}
+
+.panel-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--edge-highlight);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-control);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-micro) var(--ease-out),
+    border-color var(--duration-micro) var(--ease-out),
+    color var(--duration-micro) var(--ease-out),
+    transform var(--duration-micro) var(--ease-out);
+}
+
+@media (min-width: 768px) {
+  .btn {
+    min-height: 40px;
+  }
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn--primary {
+  background-color: var(--action-strong);
+  color: var(--action-ink);
+  border: 1px solid transparent;
+}
+
+.btn--primary:hover:not(:disabled) {
+  background-color: var(--action-hover);
+}
+
+.btn--secondary {
+  background-color: var(--bg-elevated);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+}
+
+.btn--secondary:hover:not(:disabled) {
+  border-color: var(--action);
+  background-color: var(--bg-surface);
+}
+
+.tabular-nums-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Global reduced-motion enforcement (WCAG 2.1 / transitions.dev) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
