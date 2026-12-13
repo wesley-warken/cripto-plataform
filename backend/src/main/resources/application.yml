@@ -122,6 +122,8 @@ app:
   external:
     finnhub-api-key: ${FINNHUB_API_KEY:}
     coingecko-demo-api-key: ${COINGECKO_DEMO_API_KEY:}
+    fred-api-key: ${FRED_API_KEY:}
+    sec-edgar-user-agent: ${SEC_EDGAR_USER_AGENT:BitKrynPlatform/1.0 (contact@bitkryn.local)}
     reddit-client-id: ${REDDIT_CLIENT_ID:}
     reddit-client-secret: ${REDDIT_CLIENT_SECRET:}
     allowed-hosts:
@@ -131,6 +133,7 @@ app:
       - economia.awesomeapi.com.br
       - api.frankfurter.app
       - data.sec.gov
+      - www.sec.gov
       - finnhub.io
       - query1.finance.yahoo.com
       - query2.finance.yahoo.com
@@ -145,6 +148,17 @@ app:
       - decrypt.co
       - search.cnbc.com
       - www.infomoney.com.br
+  radar:
+    scheduler:
+      enabled: ${APP_RADAR_SCHEDULER_ENABLED:false}
+    binance-weight-budget-per-min: 4500
+    coingecko-monthly-budget: 7200
+  stocks:
+    scheduler:
+      enabled: ${APP_STOCKS_SCHEDULER_ENABLED:false}
+    sec-edgar-user-agent: ${SEC_EDGAR_USER_AGENT:BitKrynPlatform/1.0 (contact@bitkryn.local)}
+    finnhub-api-key: ${FINNHUB_API_KEY:}
+    fred-api-key: ${FRED_API_KEY:}
 
 ---
 spring:

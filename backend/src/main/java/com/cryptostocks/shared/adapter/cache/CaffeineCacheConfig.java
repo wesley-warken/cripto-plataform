@@ -22,13 +22,27 @@ public class CaffeineCacheConfig {
 
     @Bean
     public CacheManager cacheManager() {
-        Map<String, CacheSpec> specs = Map.of(
-            "shared:fx-latest", new CacheSpec(64, Duration.ofMinutes(15)),
-            "platform:navigation", new CacheSpec(16, Duration.ofMinutes(60)),
-            "platform:coingecko-trending", new CacheSpec(16, Duration.ofMinutes(60)),
-            "platform:social-ranking", new CacheSpec(128, Duration.ofMinutes(5)),
-            "platform:news-feed", new CacheSpec(128, Duration.ofMinutes(5)),
-            "shared:ai-synthesis", new CacheSpec(256, Duration.ofHours(12))
+        Map<String, CacheSpec> specs = Map.ofEntries(
+            Map.entry("shared:fx-latest", new CacheSpec(64, Duration.ofMinutes(15))),
+            Map.entry("shared:ai-synthesis", new CacheSpec(256, Duration.ofHours(12))),
+            Map.entry("platform:navigation", new CacheSpec(16, Duration.ofMinutes(60))),
+            Map.entry("platform:coingecko-trending", new CacheSpec(16, Duration.ofMinutes(60))),
+            Map.entry("platform:social-ranking", new CacheSpec(128, Duration.ofMinutes(5))),
+            Map.entry("platform:news-feed", new CacheSpec(128, Duration.ofMinutes(5))),
+            // 002 Radar Crypto
+            Map.entry("radar:macro", new CacheSpec(16, Duration.ofMinutes(15))),
+            Map.entry("radar:query", new CacheSpec(256, Duration.ofMinutes(5))),
+            Map.entry("radar:inline-chart", new CacheSpec(512, Duration.ofMinutes(5))),
+            Map.entry("radar:quotes", new CacheSpec(512, Duration.ofSeconds(60))),
+            // 004 Stocks Intelligence
+            Map.entry("stocks:overview", new CacheSpec(32, Duration.ofMinutes(15))),
+            Map.entry("stocks:market", new CacheSpec(256, Duration.ofMinutes(15))),
+            Map.entry("stocks:ticker-detail", new CacheSpec(512, Duration.ofMinutes(15))),
+            Map.entry("stocks:on-demand-quote", new CacheSpec(512, Duration.ofMinutes(15))),
+            Map.entry("stocks:funds", new CacheSpec(128, Duration.ofHours(6))),
+            Map.entry("stocks:etfs", new CacheSpec(128, Duration.ofHours(6))),
+            Map.entry("stocks:dividends", new CacheSpec(256, Duration.ofHours(6))),
+            Map.entry("stocks:reports", new CacheSpec(128, Duration.ofHours(6)))
         );
 
         SimpleCacheManager manager = new SimpleCacheManager();
