@@ -139,13 +139,13 @@ describe('AppShell, Navigation & CurrencyContext (US1 — T030)', () => {
   });
 
   it('supports H2 legacy route aliases (/news and /stocks/:ticker) preserving quote query param', async () => {
-    renderApp(['/news']);
+    const first = renderApp(['/news']);
     expect(await screen.findByRole('heading', { level: 1, name: 'Notícias' })).toBeInTheDocument();
+    first.unmount();
 
     renderApp(['/stocks/NVDA?quote=USD']);
-    expect(
-      await screen.findByRole('heading', { level: 1, name: /NVDA · Cotação em USD/i }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: /^NVDA/i })).toBeInTheDocument();
+    expect(screen.getByText('Moeda: USD')).toBeInTheDocument();
   });
 
   it('opens and closes responsive MobileNavDrawer with all modules and Monitor submenus', async () => {
